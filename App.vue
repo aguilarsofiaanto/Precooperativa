@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import BarChart from './components/BarChart.vue'
 import { summarize } from './indicators.js'
+import { supabase } from './supabase.js'
 
 const role = ref('Docente')
 const page = ref('inicio')
@@ -113,8 +114,9 @@ const filteredRequests = computed(() => requests.value.filter(r => {
   return visibleForRole && matchesSearch && matchesStatus
 }))
 const currentTeacher = ref('Docente de prueba A')
-const canManageRequests = computed(() => role.value === 'Atención y Comunicación')
-const canEditRepair = computed(() => role.value === 'Técnico')
+const canManageRequests = computed(() => ['Atención y Comunicación', 'Administrador'].includes(role.value))
+const canEditRepair = computed(() => ['Técnico', 'Administrador'].includes(role.value))
+const canRegistro = computed(() => ['Registro y Logística', 'Administrador'].includes(role.value))
 const availableRequests = computed(() => role.value === 'Docente' ? requests.value.filter(r => r.teacher === currentTeacher.value) : requests.value)
 const repairableRequests = computed(() => requests.value.filter(r => !['Cancelado', 'Entregado'].includes(r.status)))
 const stats = computed(() => ({
@@ -134,6 +136,66 @@ const reportPeriod = computed(() => (reportFrom.value || reportTo.value) ? `${re
 const canSeeStats = computed(() => role.value !== 'Docente')
 function statusClass(s) { return s === 'Pendiente' ? 'pending' : s === 'En reparación' ? 'repair' : s === 'Cancelado' ? 'cancelled' : 'ready' }
 function printReport() { window.print() }
+
+// ---- Cuenta real con Supabase (solo si hay claves en .env) ----
+const cloud = !!supabase
+const session = ref(null)
+const authLoading = ref(cloud)
+const authError = ref('')
+const loginForm = ref({ email: '', password: '' })
+const profiles = ref([])
+const adminMsg = ref('')
+const roleLabels = { admin: 'Administrador', docente: 'Docente', atencion: 'Atención y Comunicación', tecnico: 'Técnico', registro: 'Registro y Logística' }
+const needsLogin = computed(() => cloud && !session.value)
+
+async function loadProfile() {
+  if (!supabase || !session.value) return
+  const { data, error } = await supabase.from('perfiles').select('rol').eq('id', session.value.user.id).maybeSingle()
+  if (error || !data) { role.value = 'Docente'; announce('No se pudo leer tu perfil. Entraste como Docente.'); return }
+  role.value = roleLabels[data.rol] || 'Docente'
+}
+async function signIn() {
+  authError.value = ''
+  if (!loginForm.value.email.trim() || !loginForm.value.password) { authError.value = 'Ingresá tu correo y tu contraseña.'; return }
+  authLoading.value = true
+  const { error } = await supabase.auth.signInWithPassword({ email: loginForm.value.email.trim(), password: loginForm.value.password })
+  authLoading.value = false
+  if (error) authError.value = 'No se pudo ingresar. Revisá el correo y la contraseña.'
+  else loginForm.value.password = ''
+}
+async function signOut() {
+  await supabase.auth.signOut()
+  role.value = 'Docente'
+  page.value = 'inicio'
+}
+async function loadProfiles() {
+  if (!supabase || role.value !== 'Administrador') return
+  adminMsg.value = 'Cargando usuarios…'
+  const { data, error } = await supabase.from('perfiles').select('id, nombre, rol').order('nombre')
+  if (error) { adminMsg.value = 'No se pudieron cargar los usuarios.'; return }
+  profiles.value = data
+  adminMsg.value = data.length ? '' : 'Todavía no hay usuarios.'
+}
+async function changeRole(p, newRole) {
+  if (!supabase || role.value !== 'Administrador' || p.id === session.value.user.id) return
+  const { error } = await supabase.from('perfiles').update({ rol: newRole }).eq('id', p.id)
+  if (error) { announce('No se pudo cambiar el rol.'); await loadProfiles(); return }
+  p.rol = newRole
+  announce('Rol actualizado.')
+}
+onMounted(() => {
+  if (!supabase) return
+  supabase.auth.getSession().then(({ data }) => {
+    session.value = data.session
+    authLoading.value = false
+    if (data.session) loadProfile()
+  })
+  supabase.auth.onAuthStateChange((_event, s) => {
+    session.value = s
+    if (s) setTimeout(loadProfile, 0)
+  })
+})
+watch(page, p => { if (p === 'admin') loadProfiles() })
 
 onMounted(() => {
   loadLocal()
@@ -193,7 +255,7 @@ function startRepair(item) {
   page.value = 'reparaciones'
 }
 function savePart() {
-  if (role.value !== 'Registro y Logística') return
+  if (!canRegistro.value) return
   if (!partForm.value.name.trim() || !Number.isInteger(Number(partForm.value.quantity)) || Number(partForm.value.quantity) < 0) {
     announce('Ingresá un nombre y una cantidad válida (cero o mayor).')
     return
@@ -205,7 +267,7 @@ function savePart() {
   announce('Repuesto registrado (modo de prueba).')
 }
 function saveActa() {
-  if (role.value !== 'Registro y Logística') return
+  if (!canRegistro.value) return
   if (!actaForm.value.date || !actaForm.value.topics.trim()) {
     announce('Completá la fecha y los temas de la reunión.')
     return
@@ -218,18 +280,30 @@ function saveActa() {
 
 <template>
   <div class="app-shell">
-    <header class="topbar">
+    <div v-if="needsLogin" class="login-box">
+      <span class="brand-icon">S</span>
+      <h1>SERVITEC</h1>
+      <p v-if="authLoading">Cargando…</p>
+      <form v-else @submit.prevent="signIn">
+        <label>Correo<input v-model="loginForm.email" type="email" autocomplete="username" /></label>
+        <label>Contraseña<input v-model="loginForm.password" type="password" autocomplete="current-password" /></label>
+        <p v-if="authError" class="login-error">{{ authError }}</p>
+        <button class="primary" type="submit">Ingresar</button>
+      </form>
+    </div>
+    <header v-if="!needsLogin" class="topbar">
       <a class="brand" href="#" @click.prevent="page='inicio'">
         <span class="brand-icon">S</span><span><strong>SERVITEC</strong><small>Soporte técnico escolar</small></span>
       </a>
-      <label class="role-select">Vista de prueba
+      <div v-if="cloud && session" class="role-select">{{ session.user.email }} · {{ role }} <button class="mini" @click="signOut">Salir</button></div>
+      <label v-else-if="!cloud" class="role-select">Vista de prueba
         <select v-model="role" aria-label="Seleccionar rol simulado">
           <option>Docente</option><option>Atención y Comunicación</option><option>Técnico</option><option>Registro y Logística</option>
         </select>
       </label>
     </header>
 
-    <div class="layout">
+    <div v-if="!needsLogin" class="layout">
       <aside class="sidebar">
         <p class="nav-caption">MENÚ PRINCIPAL</p>
         <button :class="{active:page==='inicio'}" @click="page='inicio'">⌂ <span>Inicio</span></button>
@@ -239,7 +313,8 @@ function saveActa() {
         <button v-if="role!=='Docente'" :class="{active:page==='actas'}" @click="page='actas'">☷ <span>Actas</span></button>
         <button v-if="canSeeStats" :class="{active:page==='tablero'}" @click="page='tablero'">◔ <span>Tablero</span></button>
         <button v-if="canSeeStats" :class="{active:page==='informe'}" @click="page='informe'">☰ <span>Informe</span></button>
-        <div class="sidebar-note"><strong>Versión final</strong><p>Los roles están simulados. No usar datos personales reales en esta demostración.</p></div>
+        <button v-if="role==='Administrador'" :class="{active:page==='admin'}" @click="page='admin'">⚙ <span>Administración</span></button>
+        <div class="sidebar-note"><strong>Versión final</strong><p v-if="cloud">Ingresaste con tu cuenta. Los pedidos, repuestos y actas todavía se guardan solo en este navegador.</p><p v-else>Los roles están simulados. No usar datos personales reales en esta demostración.</p></div>
       </aside>
 
       <main class="main">
@@ -289,10 +364,105 @@ function saveActa() {
         </section>
 
         <section v-else-if="page==='repuestos'">
-          <div class="page-title"><div><p class="eyebrow">RECURSOS</p><h1>Control de repuestos</h1><p>Inventario de prueba para registrar recursos disponibles.</p></div><button class="primary" v-if="role==='Registro y Logística'" @click="showPartForm=!showPartForm">＋ Agregar repuesto</button></div>
+          <div class="page-title"><div><p class="eyebrow">RECURSOS</p><h1>Control de repuestos</h1><p>Inventario de prueba para registrar recursos disponibles.</p></div><button class="primary" v-if="canRegistro" @click="showPartForm=!showPartForm">＋ Agregar repuesto</button></div>
           <form v-if="showPartForm" class="panel form-grid" @submit.prevent="savePart"><label>Nombre del repuesto<input v-model="partForm.name" required maxlength="80"/></label><label>Cantidad disponible<input v-model.number="partForm.quantity" type="number" min="0" step="1" required/></label><div class="full"><button class="primary">Guardar repuesto</button></div></form>
           <div class="panel"><div class="table-wrap"><table><thead><tr><th>Repuesto</th><th>Cantidad</th><th>Estado</th></tr></thead><tbody><tr v-for="p in parts" :key="p.id"><td>{{p.name}}</td><td>{{p.quantity}}</td><td><span class="status ready">{{p.movement}}</span></td></tr></tbody></table></div></div>
         </section>
 
         <section v-else-if="page==='actas'">
-          <div class="page-title"><div><
+          <div class="page-title"><div><p class="eyebrow">ORGANIZACIÓN</p><h1>Actas de reuniones</h1><p>Registro de temas, participantes y decisiones (datos de prueba).</p></div></div>
+          <form v-if="canRegistro" class="panel form-grid" @submit.prevent="saveActa"><h2 class="full">Nueva acta</h2><label>Fecha<input v-model="actaForm.date" type="date" required/></label><label>Presentes (usar códigos ficticios)<input v-model="actaForm.attendees" placeholder="Ej.: Integrante A, Integrante B"/></label><label class="full">Temas tratados<textarea v-model="actaForm.topics" required></textarea></label><label class="full">Decisiones<textarea v-model="actaForm.decisions"></textarea></label><div class="full"><button class="primary">Guardar acta</button></div></form>
+          <div class="panel" v-for="a in actas" :key="a.id"><strong>Acta · {{a.date}}</strong><p>{{a.topics}}</p><p>{{a.decisions}}</p><small>Registro de demostración guardado en este navegador.</small></div>
+        </section>
+
+        <section v-else-if="page==='tablero' && canSeeStats">
+          <div class="page-title"><div><p class="eyebrow">SEGUIMIENTO</p><h1>Tablero de control</h1><p>Lo consulta el equipo de la precooperativa para decidir qué pedido atender primero y ver cómo avanza el trabajo.</p></div><button class="primary" @click="refreshData" :disabled="loadState==='loading'">↻ Actualizar</button></div>
+          <div class="update-line"><span>Última actualización: <strong>{{ lastUpdate || 'sin datos' }}</strong>. Se actualiza al entrar a esta pantalla y con el botón Actualizar.</span></div>
+          <div class="panel no-print"><div class="period-row"><label>Período (mes)<select v-model="dashMonth"><option>Todos</option><option v-for="m in monthOptions" :key="m">{{ m }}</option></select></label><span class="form-hint">El filtro cambia los indicadores y los dos gráficos.</span></div></div>
+          <div v-if="loadState==='loading'" class="state-box">Cargando datos…</div>
+          <template v-else>
+            <div v-if="loadState==='error'" class="state-box error">Hubo un problema al leer algunos datos guardados. Se muestran valores de ejemplo para esos datos.</div>
+            <div v-if="dashRequests.length===0" class="state-box">No hay pedidos en el período elegido. Probá con otro mes o elegí Todos.</div>
+            <template v-else>
+              <div class="kpi-grid">
+                <div class="kpi-card" v-for="k in dash.kpis" :key="k.key">
+                  <h3>{{ k.name }}</h3>
+                  <p v-if="k.display!==null" class="kpi-value">{{ k.display }}</p>
+                  <p v-else class="kpi-value na">No se puede calcular</p>
+                  <p class="kpi-meta">{{ k.meta }} · Período: {{ dashPeriod }}</p>
+                  <p class="kpi-detail">{{ k.display!==null ? k.detail : k.reason }}</p>
+                  <span class="kpi-tag" :class="k.ok===null?'na':k.ok?'ok':'bad'">{{ k.ok===null ? 'Sin resultado' : k.ok ? 'Meta cumplida' : 'Meta no alcanzada' }}</span>
+                </div>
+              </div>
+              <div class="chart-grid">
+                <BarChart title="Pedidos por estado" subtitle="Cantidad de pedidos según su estado actual" :items="dash.byStatus" :total="dash.total" :period="dashPeriod" />
+                <BarChart title="Pedidos por urgencia" subtitle="Pedidos sin cancelar según su urgencia" :items="dash.byUrgency" :total="dash.activeTotal" :period="dashPeriod" />
+              </div>
+            </template>
+          </template>
+        </section>
+
+        <section v-else-if="page==='informe' && canSeeStats">
+          <div class="page-title no-print"><div><p class="eyebrow">SEGUIMIENTO</p><h1>Informe de seguimiento</h1><p>Explica qué pasó en un período. Podés imprimirlo o guardarlo como PDF desde el navegador.</p></div><div><button class="secondary" @click="refreshData">↻ Actualizar</button> <button class="primary" @click="printReport">Imprimir / Guardar PDF</button></div></div>
+          <div class="panel no-print"><div class="period-row"><label>Desde<input type="date" v-model="reportFrom"/></label><label>Hasta<input type="date" v-model="reportTo"/></label></div></div>
+          <div v-if="loadState==='loading'" class="state-box">Cargando datos…</div>
+          <article v-else class="panel report-sheet">
+            <h2>Informe de seguimiento de pedidos · SERVITEC</h2>
+            <div v-if="loadState==='error'" class="state-box error">Hubo un problema al leer algunos datos guardados. Se muestran valores de ejemplo para esos datos.</div>
+            <dl class="info-list">
+              <dt>Período</dt><dd>{{ reportPeriod }}</dd>
+              <dt>Propósito</dt><dd>Revisar cómo avanzaron los pedidos de soporte técnico y decidir mejoras.</dd>
+              <dt>Destinatarios</dt><dd>Equipo de la precooperativa y docente de la materia.</dd>
+              <dt>Frecuencia</dt><dd>Mensual.</dd>
+              <dt>Quién puede consultarlo</dt><dd>Las vistas Atención y Comunicación, Técnico y Registro y Logística. Esta restricción es solo de la interfaz de prueba y no es seguridad real.</dd>
+              <dt>Objetivo</dt><dd>Atender los pedidos en orden de urgencia y terminar la mayoría de los que se reciben en el mes.</dd>
+              <dt>Fuente de datos</dt><dd>Pedidos guardados en este navegador (datos ficticios de prueba).</dd>
+              <dt>Última actualización</dt><dd>{{ lastUpdate || 'sin datos' }}</dd>
+            </dl>
+            <div v-if="reportRequests.length===0" class="state-box">No hay pedidos en el período elegido.</div>
+            <template v-else>
+              <h3>Indicadores</h3>
+              <div class="table-wrap"><table><thead><tr><th>Indicador</th><th>Resultado</th><th>Meta</th><th>Estado</th></tr></thead><tbody>
+                <tr v-for="k in report.kpis" :key="k.key"><td>{{ k.name }}</td><td>{{ k.display!==null ? k.display : 'No se puede calcular: ' + k.reason }}</td><td>{{ k.meta }}</td><td>{{ k.ok===null ? 'Sin resultado' : k.ok ? 'Meta cumplida' : 'Meta no alcanzada' }}</td></tr>
+              </tbody></table></div>
+              <h3>Pedidos del período</h3>
+              <div class="table-wrap"><table><thead><tr><th>N.º</th><th>Equipo / código</th><th>Urgencia</th><th>Fecha</th><th>Estado</th></tr></thead><tbody>
+                <tr v-for="r in reportRequests" :key="r.id"><td>#{{ r.id }}</td><td>{{ r.equipment }} · {{ r.asset }}</td><td>{{ r.urgency }}</td><td>{{ r.date }}</td><td><span class="status" :class="statusClass(r.status)">{{ r.status }}</span></td></tr>
+              </tbody></table></div>
+              <h3>Gráfico</h3>
+              <BarChart title="Pedidos por estado" subtitle="Cantidad de pedidos según su estado actual" :items="report.byStatus" :total="report.total" :period="reportPeriod" />
+            </template>
+            <h3>Interpretación y acciones de mejora</h3>
+            <textarea class="report-note no-print" v-model="reportNote" aria-label="Interpretación del informe"></textarea>
+            <p class="print-only">{{ reportNote }}</p>
+          </article>
+        </section>
+
+        <section v-else-if="page==='admin' && role==='Administrador'">
+          <div class="page-title"><div><p class="eyebrow">ADMINISTRACIÓN</p><h1>Usuarios y roles</h1><p>Solo el administrador ve esta pantalla. Los usuarios nuevos entran como Docente y acá se les cambia el rol.</p></div><button class="secondary" @click="loadProfiles">↻ Actualizar</button></div>
+          <div class="panel">
+            <p v-if="adminMsg">{{ adminMsg }}</p>
+            <div v-else class="table-wrap"><table><thead><tr><th>Nombre</th><th>Rol</th></tr></thead><tbody>
+              <tr v-for="p in profiles" :key="p.id"><td>{{ p.nombre }}<span v-if="session && p.id===session.user.id"> (vos)</span></td>
+                <td><select :value="p.rol" :disabled="session && p.id===session.user.id" @change="changeRole(p, $event.target.value)">
+                  <option v-for="(label, key) in roleLabels" :key="key" :value="key">{{ label }}</option></select></td></tr>
+            </tbody></table></div>
+          </div>
+        </section>
+
+        <footer>© SERVITEC · Precooperativa escolar · Versión final de demostración</footer>
+      </main>
+    </div>
+
+    <div v-if="showRequestForm" class="modal-backdrop" @click.self="showRequestForm=false">
+      <form class="modal form-grid" @submit.prevent="submitRequest"><div class="modal-head full"><div><p class="eyebrow">SOLICITUD</p><h2>{{editingId?'Modificar pedido':'Solicitar reparación'}}</h2></div><button type="button" class="close" @click="showRequestForm=false">×</button></div>
+        <label>Docente / código de prueba<input v-model="form.teacher" :readonly="role==='Docente'" required maxlength="100" placeholder="Ej.: Docente de prueba C"/></label>
+        <label>Tipo de equipo<select v-model="form.equipment"><option>Netbook</option><option>Notebook</option><option>PC de escritorio</option><option>Proyector</option><option>Otro</option></select></label>
+        <label>Código del equipo<input v-model="form.asset" required maxlength="40" placeholder="Ej.: NET-004"/></label>
+        <label>Urgencia<select v-model="form.urgency"><option>Alta</option><option>Media</option><option>Baja</option></select></label>
+        <label class="full">Descripción de la falla<textarea v-model="form.problem" required maxlength="500" placeholder="Explicá qué problema tiene el equipo"></textarea></label>
+        <p class="full form-hint">No ingreses información personal real. Esta versión usa datos de prueba.</p><div class="full modal-actions"><button type="button" class="secondary" @click="showRequestForm=false">Volver</button><button class="primary">{{editingId?'Guardar cambios':'Registrar pedido'}}</button></div>
+      </form>
+    </div>
+  </div>
+</template>
