@@ -100,3 +100,10 @@ Tablero e informe (trabajo final)
 • La información se actualiza al entrar a cada pantalla y con el botón Actualizar. No hay actualización en tiempo real. Se muestran estados de carga, error y ausencia de datos.
 • Los datos salen de localStorage del navegador. Supabase sigue sin conectarse.
 • Para guardar el informe como PDF: abrir Informe, elegir el período, tocar Imprimir / Guardar PDF y elegir Guardar como PDF.
+
+Cuenta real y super usuario (Supabase)
+
+• Con las claves en .env (o en las variables de Vercel) la app pide correo y contraseña. El rol sale de la tabla perfiles.
+• El rol admin es el super usuario: tiene acceso a todas las pantallas y a Administración, donde cambia el rol de los demás usuarios. Los usuarios nuevos entran como docente.
+• Sin claves, la app funciona en modo demostración con el selector de roles.
+• Los pedidos, repuestos y actas todavía se guardan solo en el navegador. Falta migrarlos a Supabase.
