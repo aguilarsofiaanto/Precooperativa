@@ -28,6 +28,12 @@ const partForm = ref({ name: '', quantity: 1 })
 const repairForm = ref({ diagnosis: '', work: '', parts: '', status: 'En reparación' })
 const actaForm = ref({ date: '', attendees: '', topics: '', decisions: '' })
 const actas = ref([])
+const demoCash = [
+  { id: 1, date: '2026-10-20', type: 'Ingreso', concept: 'Aporte inicial de integrantes (dato de prueba)', amount: 5000 },
+  { id: 2, date: '2026-10-25', type: 'Egreso', concept: 'Compra de cargadores (dato de prueba)', amount: 1800 }
+]
+const cash = ref([])
+const cashForm = ref({ date: '', type: 'Ingreso', concept: '', amount: '' })
 
 // Tablero e informe
 const loadState = ref('ready')
@@ -55,10 +61,11 @@ function errText(error) {
 async function loadCloud() {
   if (!supabase || !session.value) return
   loadState.value = 'loading'
-  const [p, r, a] = await Promise.all([
+  const [p, r, a, c] = await Promise.all([
     supabase.from('pedidos').select('*, fichas_reparacion(*)').order('created_at', { ascending: false }),
     supabase.from('repuestos').select('*').order('nombre'),
-    supabase.from('actas').select('*').order('fecha', { ascending: false })
+    supabase.from('actas').select('*').order('fecha', { ascending: false }),
+    supabase.from('movimientos_caja').select('*').order('fecha', { ascending: false })
   ])
   if (p.error) { loadState.value = 'error'; announce(errText(p.error)); return }
   requests.value = (p.data || []).map(row => {
@@ -69,8 +76,9 @@ async function loadCloud() {
   })
   parts.value = (r.data || []).map(x => ({ id: x.id, name: x.nombre, quantity: x.cantidad, movement: 'Disponible' }))
   actas.value = (a.data || []).map(x => ({ id: x.id, date: x.fecha, attendees: x.presentes, topics: x.temas, decisions: x.decisiones || '' }))
+  cash.value = (c.data || []).map(x => ({ id: x.id, date: x.fecha, type: x.tipo, concept: x.concepto, amount: Number(x.monto) }))
   lastUpdate.value = new Date().toLocaleString('es-AR')
-  loadState.value = (r.error || a.error) ? 'error' : 'ready'
+  loadState.value = (r.error || a.error || c.error) ? 'error' : 'ready'
 }
 async function submitRequestCloud() {
   const f = form.value
@@ -119,6 +127,34 @@ async function saveActaCloud() {
   await loadCloud()
 }
 
+// ---- Tesorería (caja) ----
+const canTreasury = computed(() => ['Tesorero', 'Administrador'].includes(role.value))
+const cashTotals = computed(() => {
+  const income = cash.value.filter(c => c.type === 'Ingreso').reduce((a, c) => a + c.amount, 0)
+  const expense = cash.value.filter(c => c.type === 'Egreso').reduce((a, c) => a + c.amount, 0)
+  return { income, expense, balance: income - expense }
+})
+const money = n => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' })
+async function saveCashCloud(amount) {
+  const f = cashForm.value
+  const { error } = await supabase.from('movimientos_caja').insert({ fecha: f.date, tipo: f.type, concepto: f.concept.trim(), monto: amount, responsable_id: session.value.user.id })
+  if (error) { announce(errText(error)); return }
+  cashForm.value = { date: '', type: 'Ingreso', concept: '', amount: '' }
+  announce('Movimiento registrado.')
+  await loadCloud()
+}
+function saveCash() {
+  if (!canTreasury.value) return
+  const f = cashForm.value
+  const amount = Number(String(f.amount).replace(',', '.'))
+  if (!f.date || !f.concept.trim() || !(amount > 0)) { announce('Completá fecha, concepto y un monto mayor que cero.'); return }
+  if (f.type === 'Egreso' && amount > cashTotals.value.balance) { announce('El egreso supera el saldo disponible.'); return }
+  if (supabase) { saveCashCloud(amount); return }
+  cash.value.unshift({ id: Date.now(), date: f.date, type: f.type, concept: f.concept.trim(), amount })
+  cashForm.value = { date: '', type: 'Ingreso', concept: '', amount: '' }
+  announce('Movimiento registrado (modo de prueba).')
+}
+
 function blankRequest() {
   return { teacher: '', equipment: 'Netbook', asset: '', problem: '', urgency: 'Media' }
 }
@@ -147,6 +183,7 @@ function loadLocal() {
   requests.value = readStoredArray('servitec_requests', demoRequests)
   parts.value = readStoredArray('servitec_parts', parts.value)
   actas.value = readStoredArray('servitec_actas', [])
+  cash.value = readStoredArray('servitec_cash', demoCash)
   try {
     const note = localStorage.getItem('servitec_report_note')
     if (note !== null) reportNote.value = note
@@ -172,11 +209,12 @@ function saveLocal() {
     localStorage.setItem('servitec_requests', JSON.stringify(requests.value))
     localStorage.setItem('servitec_parts', JSON.stringify(parts.value))
     localStorage.setItem('servitec_actas', JSON.stringify(actas.value))
+    localStorage.setItem('servitec_cash', JSON.stringify(cash.value))
   } catch {
     announce('No se pudo guardar en este navegador. Revisá el espacio disponible o el modo privado.')
   }
 }
-watch([requests, parts, actas], saveLocal, { deep: true })
+watch([requests, parts, actas, cash], saveLocal, { deep: true })
 watch(reportNote, v => { try { localStorage.setItem('servitec_report_note', v) } catch { /* sin espacio */ } })
 watch(page, p => { if (p === 'tablero' || p === 'informe') refreshData() })
 watch(role, () => {
@@ -184,6 +222,8 @@ watch(role, () => {
   showRequestForm.value = false
   showPartForm.value = false
   if (role.value === 'Docente' && !['inicio','pedidos'].includes(page.value)) page.value = 'inicio'
+  if (page.value === 'caja' && !canTreasury.value) page.value = 'inicio'
+  if (page.value === 'admin' && role.value !== 'Administrador') page.value = 'inicio'
 })
 
 const filteredRequests = computed(() => requests.value.filter(r => {
@@ -225,7 +265,7 @@ const authError = ref('')
 const loginForm = ref({ email: '', password: '' })
 const profiles = ref([])
 const adminMsg = ref('')
-const roleLabels = { admin: 'Administrador', docente: 'Docente', atencion: 'Atención y Comunicación', tecnico: 'Técnico', registro: 'Registro y Logística' }
+const roleLabels = { admin: 'Administrador', docente: 'Docente', atencion: 'Atención y Comunicación', tecnico: 'Técnico', registro: 'Registro y Logística', tesorero: 'Tesorero' }
 const needsLogin = computed(() => cloud && !session.value)
 
 async function loadProfile() {
@@ -338,53 +378,4 @@ function saveRepair(item) {
 }
 function startRepair(item) {
   if (!canEditRepair.value || ['Cancelado', 'Entregado'].includes(item.status)) return
-  repairForm.value = { diagnosis: item.diagnosis || '', work: item.work || '', parts: item.parts || '', status: item.status === 'Pendiente' ? 'En reparación' : item.status }
-  editingId.value = item.id
-  page.value = 'reparaciones'
-}
-function savePart() {
-  if (!canRegistro.value) return
-  if (!partForm.value.name.trim() || !Number.isInteger(Number(partForm.value.quantity)) || Number(partForm.value.quantity) < 0) {
-    announce('Ingresá un nombre y una cantidad válida (cero o mayor).')
-    return
-  }
-  if (supabase) { savePartCloud(); return }
-  if (parts.value.some(p => p.name.toLowerCase() === partForm.value.name.trim().toLowerCase())) { announce('Ya existe un repuesto con ese nombre.'); return }
-  parts.value.push({ id: Date.now(), name: partForm.value.name.trim(), quantity: Number(partForm.value.quantity), movement: 'Disponible' })
-  partForm.value = { name: '', quantity: 1 }
-  showPartForm.value = false
-  announce('Repuesto registrado (modo de prueba).')
-}
-function saveActa() {
-  if (!canRegistro.value) return
-  if (!actaForm.value.date || !actaForm.value.topics.trim()) {
-    announce('Completá la fecha y los temas de la reunión.')
-    return
-  }
-  if (supabase) { saveActaCloud(); return }
-  actas.value.unshift({ ...actaForm.value, id: Date.now(), simulated: true })
-  actaForm.value = { date: '', attendees: '', topics: '', decisions: '' }
-  announce('Acta guardada en este navegador (dato de prueba).')
-}
-</script>
-
-<template>
-  <div class="app-shell">
-    <div v-if="needsLogin" class="login-box">
-      <span class="brand-icon">S</span>
-      <h1>SERVITEC</h1>
-      <p v-if="authLoading">Cargando…</p>
-      <form v-else @submit.prevent="signIn">
-        <label>Correo<input v-model="loginForm.email" type="email" autocomplete="username" /></label>
-        <label>Contraseña<input v-model="loginForm.password" type="password" autocomplete="current-password" /></label>
-        <p v-if="authError" class="login-error">{{ authError }}</p>
-        <button class="primary" type="submit">Ingresar</button>
-      </form>
-    </div>
-    <header v-if="!needsLogin" class="topbar">
-      <a class="brand" href="#" @click.prevent="page='inicio'">
-        <span class="brand-icon">S</span><span><strong>SERVITEC</strong><small>Soporte técnico escolar</small></span>
-      </a>
-      <div v-if="cloud && session" class="role-select">{{ session.user.email }} · {{ role }} <button class="mini" @click="signOut">Salir</button></div>
-      <label v-else-if="!cloud" class="role-select">Vista de prueba
-        <select v-model="role" aria-labe
+  repairForm.value = { diagnosis: item.diagno
