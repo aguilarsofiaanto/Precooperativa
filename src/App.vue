@@ -398,8 +398,6 @@ function authMessage(error) {
 // ============================================
 // FIN DE LA PARTE 1
 // ============================================
-</script>
-
 
 // ============================================
 // AUTENTICACIÓN: REGISTRO E INICIO DE SESIÓN
@@ -1212,6 +1210,8 @@ function openRepair(item) {
 // GUARDAR FICHA DE REPARACIÓN
 // ============================================
 
+  
+
 async function saveRepair() {
   if (!canEditRepair.value && !isAdmin.value) {
     announce('No tenés permiso para guardar reparaciones.')
@@ -1248,19 +1248,68 @@ async function saveRepair() {
 
   try {
     if (cloud) {
-      const { error } = await supabase
+      const userId = session.value?.user?.id
+
+      // Buscar si ya existe una ficha para este pedido.
+      const { data: existingFicha, error: searchError } =
+        await supabase
+          .from('fichas_reparacion')
+          .select('id')
+          .eq('pedido_id', item.id)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle()
+
+      if (searchError) throw searchError
+
+      const fichaData = {
+        pedido_id: item.id,
+        tecnico_id: userId,
+        diagnostico: diagnosis,
+        trabajo_realizado: work,
+        repuestos_usados: usedParts
+      }
+
+      // Actualizar la ficha existente o crear una nueva.
+      if (existingFicha) {
+        const { error: fichaError } = await supabase
+          .from('fichas_reparacion')
+          .update(fichaData)
+          .eq('id', existingFicha.id)
+
+        if (fichaError) throw fichaError
+      } else {
+        const { error: fichaError } = await supabase
+          .from('fichas_reparacion')
+          .insert(fichaData)
+
+        if (fichaError) throw fichaError
+      }
+
+      // Actualizar el estado del pedido.
+      const { error: pedidoError } = await supabase
         .from('pedidos')
-        .update({
-          diagnostico: diagnosis,
-          trabajo_realizado: work,
-          repuestos_utilizados: usedParts,
-          estado: status
-        })
+        .update({ estado: status })
         .eq('id', item.id)
 
-      if (error) throw error
+      if (pedidoError) throw pedidoError
 
       await loadCloud()
+
+      // Mantener los datos visibles en la aplicación.
+      const index = requests.value.findIndex(
+        request => request.id === item.id
+      )
+
+      if (index !== -1) {
+        requests.value[index] = {
+          ...requests.value[index],
+          diagnosis,
+          work,
+          parts: usedParts,
+          status
+        }
+      }
     } else {
       const index = requests.value.findIndex(
         request => request.id === item.id
@@ -1280,12 +1329,13 @@ async function saveRepair() {
     announce('Ficha de reparación guardada correctamente.')
     page.value = 'pedidos'
     editingId.value = null
+
   } catch (error) {
     console.error('Error al guardar reparación:', error)
     announce('No se pudo guardar la ficha de reparación.')
   }
 }
-
+  
 // ============================================
 // OBTENER PEDIDO SELECCIONADO
 // ============================================
