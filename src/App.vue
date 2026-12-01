@@ -1390,6 +1390,8 @@ onUnmounted(() => {
         </div>
       </section>
 
+      
+
       <!-- TESORERÍA -->
       <section v-if="page === 'tesoreria' && canTreasury" class="page-section">
         <div class="stats-grid">
@@ -1490,6 +1492,8 @@ onUnmounted(() => {
       </section>
 </template>
 
+
+      
                                    
       <!-- ACTAS -->
       <section v-if="page === 'actas' && isAdmin" class="page-section">
@@ -1566,6 +1570,9 @@ onUnmounted(() => {
           </p>
         </div>
       </section>
+
+
+      
 
       <!-- USUARIOS -->
       <section v-if="page === 'usuarios' && isAdmin" class="page-section">
