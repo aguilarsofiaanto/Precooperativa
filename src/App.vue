@@ -1422,8 +1422,75 @@ onUnmounted(() => {
               <div class="form-group">
                 <label>Tipo de movimiento</label>
                 <select v-model="cashForm.tipo">
-                  <option>Ingreso</option
-              
+                  <option>Ingreso</option>
+                  <option>Egreso</option>
+                </select>
+              </div>
+
+              <div class="form-group">
+                <label>Monto</label>
+                <input
+                  v-model="cashForm.monto"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  placeholder="Ej: 15000"
+                />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Concepto</label>
+              <input
+                v-model="cashForm.concepto"
+                placeholder="Descripción del movimiento"
+              />
+            </div>
+
+            <button class="primary-button" type="submit" :disabled="busy">
+              Registrar movimiento
+            </button>
+          </form>
+        </div>
+        <button class="primary-button" type="submit" :disabled="busy">
+              Registrar movimiento
+            </button>
+          </form>
+        </div>
+
+        <div class="panel">
+          <h3>Movimientos registrados</h3>
+
+          <div v-if="cash.length" class="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th>Tipo</th>
+                  <th>Concepto</th>
+                  <th>Monto</th>
+                </tr>
+              </thead>
+
+              <tbody>
+                <tr v-for="item in cash" :key="item.id">
+                  <td>{{ item.fecha }}</td>
+                  <td>{{ item.tipo }}</td>
+                  <td>{{ item.concepto }}</td>
+                  <td>{{ money(item.monto) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p v-else class="empty-state">
+            Todavía no hay movimientos registrados.
+          </p>
+        </div>
+      </section>
+</template>
+
+                                   
       <!-- ACTAS -->
       <section v-if="page === 'actas' && isAdmin" class="page-section">
         <div class="panel form-panel">
