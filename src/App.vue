@@ -646,11 +646,13 @@ function normalizeRequest(item) {
       'Equipo',
     asset:
       item.asset ||
+      item.codigo_equipo ||
       item.inventario ||
       item.numero_inventario ||
       '',
     problem:
       item.problem ||
+      item.falla ||
       item.problema ||
       '',
     urgency:
@@ -660,6 +662,7 @@ function normalizeRequest(item) {
     date:
       item.date ||
       item.fecha ||
+      item.created_at ||
       '',
     status:
       item.status ||
@@ -675,10 +678,12 @@ function normalizeRequest(item) {
       '',
     parts:
       item.parts ||
+      item.repuestos_usados ||
       item.repuestos_utilizados ||
       ''
   }
 }
+      
 
 function normalizePart(item) {
   return {
