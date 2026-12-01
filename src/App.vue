@@ -1,250 +1,1056 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { supabase } from './supabase.js'
 
-const role = ref('Docente')
-const page = ref('inicio')
-const search = ref('')
-const filterStatus = ref('Todos')
-const notice = ref('')
+const roles = {
+  admin: 'Administrador',
+  docente: 'Docente',
+  atencion: 'Atención y Comunicación',
+  tecnico: 'Técnico',
+  registro: 'Registro y Logística',
+  tesorero: 'Tesorero'
+}
+
+const session = ref(null)
+const profile = ref(null)
+const loading = ref(true)
 const busy = ref(false)
-const useCloud = ref(false)
+const error = ref('')
+const notice = ref('')
+const authMode = ref('login')
+const auth = ref({ nombre: '', email: '', password: '' })
 
-const demoRequests = [
-  { id: 1001, teacher: 'Docente de prueba A', equipment: 'Netbook', asset: 'NET-001', problem: 'No enciende', urgency: 'Alta', date: '2026-10-29', status: 'Pendiente', diagnosis: '', work: '', parts: '' },
-  { id: 1002, teacher: 'Docente de prueba B', equipment: 'Notebook', asset: 'NOTE-002', problem: 'La batería no carga', urgency: 'Media', date: '2026-10-28', status: 'En reparación', diagnosis: 'Batería agotada (simulado)', work: 'Revisión inicial', parts: 'Ninguno' },
-  { id: 1003, teacher: 'Docente de prueba A', equipment: 'Netbook', asset: 'NET-003', problem: 'Teclado con fallas', urgency: 'Baja', date: '2026-10-24', status: 'Listo para retirar', diagnosis: 'Tecla dañada (simulado)', work: 'Limpieza y prueba', parts: 'Teclado (simulado)' }
-]
+const page = ref('inicio')
 const requests = ref([])
-const parts = ref([
-  { id: 1, name: 'Cargador universal (dato de prueba)', quantity: 3, movement: 'Disponible' },
-  { id: 2, name: 'Teclado compatible (dato de prueba)', quantity: 1, movement: 'Disponible' }
-])
-const minutes = ref([])
-const showRequestForm = ref(false)
-const showPartForm = ref(false)
-const editingId = ref(null)
-const form = ref(blankRequest())
-const partForm = ref({ name: '', quantity: 1 })
-const repairForm = ref({ diagnosis: '', work: '', parts: '', status: 'En reparación' })
-const actaForm = ref({ date: '', attendees: '', topics: '', decisions: '' })
-const actas = ref([])
+const parts = ref([])
+const cash = ref([])
+const profiles = ref([])
 
-function blankRequest() {
-  return { teacher: '', equipment: 'Netbook', asset: '', problem: '', urgency: 'Media' }
-}
-function announce(message) {
-  notice.value = message
-  window.setTimeout(() => { notice.value = '' }, 3500)
-}
-function loadLocal() {
-  try {
-    requests.value = JSON.parse(localStorage.getItem('servitec_requests') || 'null') || [...demoRequests]
-    parts.value = JSON.parse(localStorage.getItem('servitec_parts') || 'null') || parts.value
-    actas.value = JSON.parse(localStorage.getItem('servitec_actas') || '[]')
-  } catch {
-    requests.value = [...demoRequests]
-  }
-}
-function saveLocal() {
-  localStorage.setItem('servitec_requests', JSON.stringify(requests.value))
-  localStorage.setItem('servitec_parts', JSON.stringify(parts.value))
-  localStorage.setItem('servitec_actas', JSON.stringify(actas.value))
-}
-watch([requests, parts, actas], saveLocal, { deep: true })
-
-const filteredRequests = computed(() => requests.value.filter(r => {
-  const visibleForRole = role.value !== 'Docente' || r.teacher === 'Docente de prueba A' || r.teacher === currentTeacher.value
-  const q = search.value.trim().toLowerCase()
-  const matchesSearch = !q || [r.id, r.teacher, r.equipment, r.asset, r.problem, r.status].some(v => String(v || '').toLowerCase().includes(q))
-  const matchesStatus = filterStatus.value === 'Todos' || r.status === filterStatus.value
-  return visibleForRole && matchesSearch && matchesStatus
-}))
-const currentTeacher = ref('Docente de prueba A')
-const stats = computed(() => ({
-  total: requests.value.length,
-  pending: requests.value.filter(r => r.status === 'Pendiente').length,
-  repair: requests.value.filter(r => r.status === 'En reparación').length,
-  ready: requests.value.filter(r => r.status === 'Listo para retirar').length
-}))
-
-onMounted(async () => {
-  loadLocal()
-  // La versión se inicia en modo demostración. La conexión real requiere configurar
-  // Supabase, crear tablas y activar políticas RLS según README.md y database/schema.sql.
-  if (supabase) useCloud.value = true
+const requestForm = ref({
+  docente: '',
+  equipo: 'Netbook',
+  codigo_equipo: '',
+  falla: '',
+  urgencia: 'Media'
 })
 
-function openNewRequest() {
-  form.value = blankRequest()
-  editingId.value = null
-  showRequestForm.value = true
+const partForm = ref({ nombre: '', cantidad: 1 })
+
+const cashForm = ref({
+  fecha: new Date().toISOString().slice(0, 10),
+  tipo: 'Ingreso',
+  concepto: '',
+  monto: ''
+})
+
+const repairForm = ref({
+  diagnostico: '',
+  trabajo_realizado: '',
+  repuestos_usados: '',
+  estado: 'En reparación'
+})
+
+const selectedRequest = ref(null)
+const search = ref('')
+const statusFilter = ref('Todos')
+
+const role = computed(() => profile.value?.rol || '')
+const roleName = computed(() => roles[role.value] || 'Usuario')
+const isAdmin = computed(() => role.value === 'admin')
+
+const canSeeRequests = computed(() =>
+  ['admin', 'atencion', 'tecnico', 'registro', 'tesorero'].includes(role.value)
+)
+
+const canTreasury = computed(() =>
+  ['admin', 'tesorero'].includes(role.value)
+)
+
+const canParts = computed(() =>
+  ['admin', 'registro', 'tecnico'].includes(role.value)
+)
+
+const filteredRequests = computed(() => {
+  return requests.value.filter(r => {
+    const q = search.value.toLowerCase().trim()
+    const matches = !q ||
+      [r.id, r.docente, r.equipo, r.codigo_equipo, r.falla]
+        .some(x => String(x || '').toLowerCase().includes(q))
+
+    return matches &&
+      (statusFilter.value === 'Todos' || r.estado === statusFilter.value)
+  })
+})
+
+const totals = computed(() => ({
+  ingresos: cash.value
+    .filter(x => x.tipo === 'Ingreso')
+    .reduce((s, x) => s + Number(x.monto), 0),
+
+  egresos: cash.value
+    .filter(x => x.tipo === 'Egreso')
+    .reduce((s, x) => s + Number(x.monto), 0)
+}))
+
+const balance = computed(() =>
+  totals.value.ingresos - totals.value.egresos
+)
+
+const money = n =>
+  Number(n || 0).toLocaleString('es-AR', {
+    style: 'currency',
+    currency: 'ARS'
+  })
+
+function say(t) {
+  notice.value = t
+  setTimeout(() => notice.value = '', 4000)
 }
-function editRequest(item) {
-  form.value = { teacher: item.teacher, equipment: item.equipment, asset: item.asset, problem: item.problem, urgency: item.urgency }
-  editingId.value = item.id
-  showRequestForm.value = true
+
+function fail(e) {
+  console.error(e)
+  return e?.message ||
+    'Ocurrió un error. Revisá la conexión y los permisos de Supabase.'
 }
-function submitRequest() {
-  if (!form.value.teacher.trim() || !form.value.asset.trim() || !form.value.problem.trim()) {
-    announce('Completá docente, código del equipo y descripción de la falla.')
+
+async function loadAll() {
+  if (!session.value || !profile.value) return
+
+  busy.value = true
+
+  try {
+    const jobs = []
+
+    if (canSeeRequests.value || role.value === 'docente') {
+      jobs.push(
+        supabase.from('pedidos')
+          .select('*, fichas_reparacion(*)')
+          .order('created_at', { ascending: false })
+          .then(({ data, error }) => {
+            if (error) throw error
+
+            requests.value = (data || []).map(r => {
+              const f = (r.fichas_reparacion || [])[0] || {}
+
+              return {
+                ...r,
+                diagnostico: f.diagnostico || '',
+                trabajo_realizado: f.trabajo_realizado || '',
+                repuestos_usados: f.repuestos_usados || '',
+                ficha_id: f.id || null
+              }
+            })
+          })
+      )
+    }
+
+    if (canParts.value) {
+      jobs.push(
+        supabase.from('repuestos')
+          .select('*')
+          .order('nombre')
+          .then(({ data, error }) => {
+            if (error) throw error
+            parts.value = data || []
+          })
+      )
+    }
+
+    if (canTreasury.value) {
+      jobs.push(
+        supabase.from('movimientos_caja')
+          .select('*')
+          .order('fecha', { ascending: false })
+          .then(({ data, error }) => {
+            if (error) throw error
+            cash.value = data || []
+          })
+      )
+    }
+
+    if (isAdmin.value) {
+      jobs.push(
+        supabase.from('perfiles')
+          .select('id,nombre,rol')
+          .order('nombre')
+          .then(({ data, error }) => {
+            if (error) throw error
+            profiles.value = data || []
+          })
+      )
+    }
+
+    await Promise.all(jobs)
+  } catch (e) {
+    say(fail(e))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function getProfile() {
+  if (!session.value) {
+    profile.value = null
     return
   }
-  if (editingId.value) {
-    const item = requests.value.find(r => r.id === editingId.value)
-    if (item) Object.assign(item, form.value)
-    announce('Pedido modificado (modo de prueba).')
-  } else {
-    requests.value.unshift({ id: Date.now(), ...form.value, date: new Date().toISOString().slice(0, 10), status: 'Pendiente', diagnosis: '', work: '', parts: '' })
-    announce('Pedido registrado (modo de prueba).')
+
+  const { data, error } = await supabase
+    .from('perfiles')
+    .select('id,nombre,rol')
+    .eq('id', session.value.user.id)
+    .maybeSingle()
+
+  if (error || !data) {
+    profile.value = null
+    say('Tu usuario no tiene perfil. Revisá la configuración de Supabase.')
+    return
   }
-  showRequestForm.value = false
+
+  profile.value = data
+  requestForm.value.docente = data.nombre
+
+  await loadAll()
 }
-function cancelRequest(item) {
-  if (!confirm(`¿Cancelar el pedido #${item.id}? Se conservará en el historial.`)) return
-  item.status = 'Cancelado'
-  announce('Pedido cancelado; se conservó en el historial.')
+  async function submitAuth() {
+  error.value = ''
+
+  if (!auth.value.email.trim() || !auth.value.password) {
+    error.value = 'Completá correo y contraseña.'
+    return
+  }
+
+  loading.value = true
+
+  try {
+    if (authMode.value === 'signup') {
+      if (!auth.value.nombre.trim()) {
+        error.value = 'Ingresá tu nombre.'
+        return
+      }
+
+      const { data, error: e } = await supabase.auth.signUp({
+        email: auth.value.email.trim(),
+        password: auth.value.password,
+        options: {
+          data: { nombre: auth.value.nombre.trim() }
+        }
+      })
+
+      if (e) throw e
+
+      if (data.session) {
+        session.value = data.session
+        await getProfile()
+      } else {
+        error.value = 'Cuenta creada. Revisá tu correo para confirmar y después iniciá sesión.'
+      }
+    } else {
+      const { data, error: e } = await supabase.auth.signInWithPassword({
+        email: auth.value.email.trim(),
+        password: auth.value.password
+      })
+
+      if (e) throw e
+
+      session.value = data.session
+      await getProfile()
+    }
+
+    auth.value.password = ''
+  } catch (e) {
+    error.value = fail(e)
+  } finally {
+    loading.value = false
+  }
 }
-function saveRepair(item) {
-  Object.assign(item, repairForm.value)
-  announce('Ficha de reparación guardada (modo de prueba).')
+
+async function logout() {
+  await supabase.auth.signOut()
+
+  session.value = null
+  profile.value = null
+  requests.value = []
+  parts.value = []
+  cash.value = []
+  profiles.value = []
+  page.value = 'inicio'
 }
-function startRepair(item) {
-  repairForm.value = { diagnosis: item.diagnosis || '', work: item.work || '', parts: item.parts || '', status: item.status === 'Pendiente' ? 'En reparación' : item.status }
-  editingId.value = item.id
+
+async function addRequest() {
+  const f = requestForm.value
+
+  if (!f.codigo_equipo.trim() || !f.falla.trim()) {
+    say('Completá el código del equipo y la falla.')
+    return
+  }
+
+  const { error } = await supabase.from('pedidos').insert({
+    ...f,
+    docente: profile.value.nombre,
+    docente_id: session.value.user.id
+  })
+
+  if (error) {
+    say(fail(error))
+    return
+  }
+
+  requestForm.value = {
+    docente: profile.value.nombre,
+    equipo: 'Netbook',
+    codigo_equipo: '',
+    falla: '',
+    urgencia: 'Media'
+  }
+
+  say('Pedido registrado correctamente.')
+  await loadAll()
+}
+
+async function updateStatus(r, status) {
+  const { error } = await supabase
+    .from('pedidos')
+    .update({
+      estado: status,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', r.id)
+
+  if (error) {
+    say(fail(error))
+    return
+  }
+
+  say('Estado actualizado.')
+  await loadAll()
+}
+
+function editRepair(r) {
+  selectedRequest.value = r
+
+  repairForm.value = {
+    diagnostico: r.diagnostico || '',
+    trabajo_realizado: r.trabajo_realizado || '',
+    repuestos_usados: r.repuestos_usados || '',
+    estado: r.estado === 'Pendiente' ? 'En reparación' : r.estado
+  }
+
   page.value = 'reparaciones'
 }
-function savePart() {
-  if (!partForm.value.name.trim() || !Number.isInteger(Number(partForm.value.quantity)) || Number(partForm.value.quantity) < 0) {
-    announce('Ingresá un nombre y una cantidad válida (cero o mayor).')
-    return
-  }
-  parts.value.push({ id: Date.now(), name: partForm.value.name + ' (dato ingresado en demo)', quantity: Number(partForm.value.quantity), movement: 'Disponible' })
-  partForm.value = { name: '', quantity: 1 }
-  showPartForm.value = false
-  announce('Repuesto registrado (modo de prueba).')
-}
-function saveActa() {
-  if (!actaForm.value.date || !actaForm.value.topics.trim()) {
-    announce('Completá la fecha y los temas de la reunión.')
-    return
-  }
-  actas.value.unshift({ ...actaForm.value, id: Date.now(), simulated: true })
-  actaForm.value = { date: '', attendees: '', topics: '', decisions: '' }
-  announce('Acta guardada en este navegador (dato de prueba).')
-}
-async function refreshCloud() {
-  if (!supabase) {
-    announce('Modo demostración: falta configurar Supabase. Consultá README.md.')
-    return
-  }
-  busy.value = true
-  try {
-    const { data, error } = await supabase.from('pedidos').select('*').order('created_at', { ascending: false })
-    if (error) throw error
-    requests.value = data.map(r => ({ id: r.id, teacher: r.docente, equipment: r.equipo, asset: r.codigo_equipo, problem: r.falla, urgency: r.urgencia, date: r.created_at?.slice(0,10), status: r.estado, diagnosis: '', work: '', parts: '' }))
-    announce('Pedidos cargados desde Supabase.')
-  } catch (e) {
-    announce('No se pudo consultar Supabase. Revisá las tablas y permisos.')
-  } finally { busy.value = false }
-}
-</script>
 
+async function saveRepair() {
+  const r = selectedRequest.value
+  const f = repairForm.value
+
+  if (!f.diagnostico.trim() || !f.trabajo_realizado.trim()) {
+    say('Completá diagnóstico y trabajo realizado.')
+    return
+  }
+
+  const { error: e1 } = await supabase
+    .from('pedidos')
+    .update({
+      estado: f.estado,
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', r.id)
+
+  if (e1) {
+    say(fail(e1))
+    return
+  }
+
+  const row = {
+    pedido_id: r.id,
+    tecnico_id: session.value.user.id,
+    diagnostico: f.diagnostico,
+    trabajo_realizado: f.trabajo_realizado,
+    repuestos_usados: f.repuestos_usados
+  }
+
+  const result = r.ficha_id
+    ? await supabase.from('fichas_reparacion').update(row).eq('id', r.ficha_id)
+    : await supabase.from('fichas_reparacion').insert(row)
+
+  if (result.error) {
+    say(fail(result.error))
+    return
+  }
+
+  say('Ficha técnica guardada.')
+  await loadAll()
+}
+
+async function addPart() {
+  const f = partForm.value
+
+  if (!f.nombre.trim() || Number(f.cantidad) < 0) {
+    say('Revisá nombre y cantidad.')
+    return
+  }
+
+  const { error } = await supabase.from('repuestos').insert({
+    nombre: f.nombre.trim(),
+    cantidad: Number(f.cantidad)
+  })
+
+  if (error) {
+    say(fail(error))
+    return
+  }
+
+  partForm.value = { nombre: '', cantidad: 1 }
+  say('Repuesto agregado.')
+  await loadAll()
+}
+
+async function addCash() {
+  const f = cashForm.value
+  const amount = Number(String(f.monto).replace(',', '.'))
+
+  if (!f.fecha || !f.concepto.trim() || !(amount > 0)) {
+    say('Completá fecha, concepto y un monto válido.')
+    return
+  }
+
+  if (f.tipo === 'Egreso' && amount > balance.value) {
+    say('El egreso supera el saldo disponible.')
+    return
+  }
+
+  const { error } = await supabase.from('movimientos_caja').insert({
+    fecha: f.fecha,
+    tipo: f.tipo,
+    concepto: f.concepto.trim(),
+    monto: amount,
+    responsable_id: session.value.user.id
+  })
+
+  if (error) {
+    say(fail(error))
+    return
+  }
+
+  cashForm.value = {
+    fecha: new Date().toISOString().slice(0, 10),
+    tipo: 'Ingreso',
+    concepto: '',
+    monto: ''
+  }
+
+  say('Movimiento de caja registrado.')
+  await loadAll()
+}
+
+async function setRole(p, newRole) {
+  if (!isAdmin.value || p.id === session.value.user.id) return
+
+  const { error } = await supabase
+    .from('perfiles')
+    .update({ rol: newRole })
+    .eq('id', p.id)
+
+  if (error) {
+    say(fail(error))
+    return
+  }
+
+  say('Rol actualizado.')
+  await loadAll()
+}
+
+function nav(p) {
+  page.value = p
+}
+
+onMounted(async () => {
+  const { data } = await supabase.auth.getSession()
+  session.value = data.session
+
+  if (session.value) await getProfile()
+
+  loading.value = false
+
+  supabase.auth.onAuthStateChange((_event, s) => {
+    session.value = s
+
+    if (!s) {
+      profile.value = null
+    } else {
+      setTimeout(getProfile, 0)
+    }
+  })
+})
+</script>
 <template>
   <div class="app-shell">
-    <header class="topbar">
-      <a class="brand" href="#" @click.prevent="page='inicio'">
-        <span class="brand-icon">S</span><span><strong>SERVITEC</strong><small>Soporte técnico escolar</small></span>
-      </a>
-      <label class="role-select">Vista de prueba
-        <select v-model="role" aria-label="Seleccionar rol simulado">
-          <option>Docente</option><option>Atención y Comunicación</option><option>Técnico</option><option>Registro y Logística</option>
-        </select>
-      </label>
-    </header>
+    <!-- CARGANDO -->
+    <section v-if="loading" class="auth-screen">
+      <div class="auth-card">
+        <h1>SERVITEC</h1>
+        <p>Cargando aplicación...</p>
+      </div>
+    </section>
 
-    <div class="layout">
+    <!-- LOGIN -->
+    <section v-else-if="!session || !profile" class="auth-screen">
+      <div class="auth-card">
+        <div class="brand-mark">S</div>
+        <h1>SERVITEC</h1>
+        <p class="muted">Sistema de gestión de la precooperativa</p>
+
+        <form @submit.prevent="submitAuth">
+          <label>Correo electrónico</label>
+          <input
+            v-model="authForm.email"
+            type="email"
+            placeholder="Ingresá tu correo"
+            required
+          />
+
+          <label>Contraseña</label>
+          <input
+            v-model="authForm.password"
+            type="password"
+            placeholder="Ingresá tu contraseña"
+            required
+          />
+
+          <button class="primary-button" type="submit" :disabled="busy">
+            {{ busy ? 'Procesando...' : authMode === 'login' ? 'Iniciar sesión' : 'Crear cuenta' }}
+          </button>
+        </form>
+
+        <button class="link-button" @click="authMode = authMode === 'login' ? 'register' : 'login'">
+          {{ authMode === 'login' ? '¿No tenés cuenta? Registrate' : 'Ya tengo cuenta. Iniciar sesión' }}
+        </button>
+
+        <p class="notice">
+          El acceso a los sectores depende del rol asignado a cada usuario.
+        </p>
+      </div>
+    </section>
+
+    <!-- APLICACIÓN -->
+    <div v-else class="layout">
       <aside class="sidebar">
-        <p class="nav-caption">MENÚ PRINCIPAL</p>
-        <button :class="{active:page==='inicio'}" @click="page='inicio'">⌂ <span>Inicio</span></button>
-        <button :class="{active:page==='pedidos'}" @click="page='pedidos'">▤ <span>{{ role==='Docente' ? 'Mis pedidos' : 'Gestión de pedidos' }}</span></button>
-        <button :class="{active:page==='reparaciones'}" @click="page='reparaciones'">⚒ <span>Reparaciones</span></button>
-        <button :class="{active:page==='repuestos'}" @click="page='repuestos'">▣ <span>Repuestos</span></button>
-        <button :class="{active:page==='actas'}" @click="page='actas'">☷ <span>Actas</span></button>
-        <div class="sidebar-note"><strong>Versión inicial</strong><p>Los roles están simulados. No usar datos personales reales en esta demostración.</p></div>
+        <div class="sidebar-brand">
+          <div class="brand-mark">S</div>
+          <div>
+            <h2>SERVITEC</h2>
+            <small>Pre-cooperativa</small>
+          </div>
+        </div>
+
+        <div class="profile-mini">
+          <strong>{{ profile.nombre }}</strong>
+          <small>{{ role }}</small>
+        </div>
+
+        <nav>
+          <button
+            :class="{ active: page === 'inicio' }"
+            @click="nav('inicio')"
+          >
+            <span>⌂</span> Inicio
+          </button>
+
+          <button
+            v-if="canSeeRequests || role === 'docente'"
+            :class="{ active: page === 'pedidos' }"
+            @click="nav('pedidos')"
+          >
+            <span>▤</span> Pedidos
+          </button>
+
+          <button
+            v-if="role === 'tecnico' || role === 'admin'"
+            :class="{ active: page === 'reparaciones' }"
+            @click="nav('reparaciones')"
+          >
+            <span>⚙</span> Reparaciones
+          </button>
+
+          <button
+            v-if="role === 'registro' || role === 'admin'"
+            :class="{ active: page === 'repuestos' }"
+            @click="nav('repuestos')"
+          >
+            <span>▦</span> Repuestos
+          </button>
+
+          <button
+            v-if="role === 'tesorero' || role === 'admin'"
+            :class="{ active: page === 'tesoreria' }"
+            @click="nav('tesoreria')"
+          >
+            <span>$</span> Tesorería
+          </button>
+
+          <button
+            v-if="role === 'admin'"
+            :class="{ active: page === 'usuarios' }"
+            @click="nav('usuarios')"
+          >
+            <span>♙</span> Usuarios y roles
+          </button>
+        </nav>
+
+        <button class="logout-button" @click="logout">
+          ↪ Cerrar sesión
+        </button>
       </aside>
 
-      <main class="main">
-        <div v-if="notice" class="toast" role="status">{{ notice }}</div>
-        <section v-if="page==='inicio'">
-          <div class="welcome">
-            <div><p class="eyebrow">PRECOOPERATIVA ESCOLAR</p><h1>Hola, bienvenido a SERVITEC</h1><p>Gestionamos pedidos de soporte y mantenimiento de equipos escolares.</p>
-              <button class="primary" @click="openNewRequest" v-if="role==='Docente'">＋ Solicitar reparación</button>
-              <button class="primary" @click="page='pedidos'" v-else>Ver pedidos</button>
-            </div><div class="welcome-art">🛠️<span>Soporte<br/>que conecta</span></div>
+      <main class="main-content">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">GESTIÓN ESCOLAR</p>
+            <h1>
+              {{
+                page === 'inicio' ? 'Panel principal' :
+                page === 'pedidos' ? 'Gestión de pedidos' :
+                page === 'reparaciones' ? 'Reparaciones técnicas' :
+                page === 'repuestos' ? 'Inventario de repuestos' :
+                page === 'tesoreria' ? 'Tesorería' :
+                'Usuarios y permisos'
+              }}
+            </h1>
           </div>
-          <div class="demo-banner">ⓘ DEMOSTRACIÓN · Se utilizan datos ficticios. Los cambios se guardan solo en este navegador.</div>
-          <div class="stat-grid">
-            <div class="stat-card"><span>Pedidos registrados</span><strong>{{stats.total}}</strong><small>Total en la demostración</small></div>
-            <div class="stat-card"><span>Pendientes</span><strong>{{stats.pending}}</strong><small>Esperan revisión</small></div>
-            <div class="stat-card"><span>En reparación</span><strong>{{stats.repair}}</strong><small>En proceso</small></div>
-            <div class="stat-card"><span>Listos para retirar</span><strong>{{stats.ready}}</strong><small>Trabajo terminado</small></div>
+          <div class="top-user">
+            <span>{{ profile.nombre }}</span>
+            <span class="role-chip">{{ role }}</span>
           </div>
-          <div class="panel"><div class="panel-heading"><div><h2>Actividad reciente</h2><p>Últimos pedidos de ejemplo</p></div><button class="text-button" @click="page='pedidos'">Ver todos →</button></div>
-            <div class="table-wrap"><table><thead><tr><th>Pedido</th><th>Equipo</th><th>Falla</th><th>Estado</th></tr></thead><tbody>
-              <tr v-for="r in requests.slice(0,4)" :key="r.id"><td>#{{r.id}}</td><td>{{r.equipment}}</td><td>{{r.problem}}</td><td><span class="status" :class="r.status==='Pendiente'?'pending':r.status==='En reparación'?'repair':r.status==='Cancelado'?'cancelled':'ready'">{{r.status}}</span></td></tr>
-            </tbody></table></div>
-          </div>
-        </section>
+        </header>
 
-        <section v-else-if="page==='pedidos'">
-          <div class="page-title"><div><p class="eyebrow">SERVICIO TÉCNICO</p><h1>{{role==='Docente'?'Mis pedidos':'Gestión de pedidos'}}</h1><p>Buscá, revisá y actualizá las solicitudes.</p></div><button v-if="role==='Docente'||role==='Atención y Comunicación'" class="primary" @click="openNewRequest">＋ Nuevo pedido</button></div>
+        <p v-if="notice" class="notice">{{ notice }}</p>
+
+        <!-- INICIO -->
+        <section v-if="page === 'inicio'">
+          <div class="welcome-card">
+            <div>
+              <p class="eyebrow">BIENVENIDO/A A SERVITEC</p>
+              <h2>Organización y servicio técnico en un solo lugar.</h2>
+              <p>Administrá las tareas de tu sector desde el sistema.</p>
+            </div>
+            <div class="welcome-icon">⚙</div>
+          </div>
+
+          <div class="stats-grid">
+            <article class="stat-card">
+              <span>Pedidos registrados</span>
+              <strong>{{ requests.length }}</strong>
+            </article>
+
+            <article class="stat-card">
+              <span>Pendientes</span>
+              <strong>{{ requests.filter(r => r.estado === 'Pendiente').length }}</strong>
+            </article>
+
+            <article class="stat-card">
+              <span>En reparación</span>
+              <strong>{{ requests.filter(r => r.estado === 'En reparación').length }}</strong>
+            </article>
+
+            <article class="stat-card">
+              <span>Finalizados</span>
+              <strong>{{ requests.filter(r => r.estado === 'Finalizado').length }}</strong>
+            </article>
+          </div>
+
+          <div v-if="role === 'tesorero' || role === 'admin'" class="stats-grid">
+            <article class="stat-card">
+              <span>Ingresos</span>
+              <strong>{{ money(totalIncome) }}</strong>
+            </article>
+            <article class="stat-card">
+              <span>Egresos</span>
+              <strong>{{ money(totalExpenses) }}</strong>
+            </article>
+            <article class="stat-card">
+              <span>Saldo disponible</span>
+              <strong>{{ money(balance) }}</strong>
+            </article>
+          </div>
+
           <div class="panel">
-            <div class="filters"><input v-model="search" placeholder="Buscar por equipo, código o falla…" aria-label="Buscar pedidos"/><select v-model="filterStatus" aria-label="Filtrar por estado"><option>Todos</option><option>Pendiente</option><option>En reparación</option><option>Listo para retirar</option><option>Entregado</option><option>Cancelado</option></select></div>
-            <div class="table-wrap"><table><thead><tr><th>N.º</th><th>Docente</th><th>Equipo / código</th><th>Falla</th><th>Urgencia</th><th>Fecha</th><th>Estado</th><th>Acciones</th></tr></thead>
-              <tbody><tr v-for="r in filteredRequests" :key="r.id"><td>#{{r.id}}</td><td>{{r.teacher}}</td><td>{{r.equipment}}<small class="subline">{{r.asset}}</small></td><td>{{r.problem}}</td><td>{{r.urgency}}</td><td>{{r.date}}</td><td><span class="status" :class="r.status==='Pendiente'?'pending':r.status==='En reparación'?'repair':r.status==='Cancelado'?'cancelled':'ready'">{{r.status}}</span></td>
-                <td class="actions"><button class="mini" @click="editRequest(r)" v-if="role==='Docente'||role==='Atención y Comunicación'">Editar</button><button class="mini" @click="startRepair(r)" v-if="role==='Técnico'">Ficha</button><button class="mini danger" @click="cancelRequest(r)" v-if="role==='Atención y Comunicación' && r.status!=='Cancelado'">Cancelar</button></td></tr>
-                <tr v-if="filteredRequests.length===0"><td colspan="8" class="empty">No hay pedidos que coincidan con la búsqueda.</td></tr>
-              </tbody></table></div>
+            <h2>Actividad reciente</h2>
+            <p v-if="requests.length === 0" class="muted">
+              Todavía no hay pedidos registrados.
+            </p>
+            <div v-for="item in requests.slice(0, 5)" :key="item.id" class="activity-row">
+              <div>
+                <strong>{{ item.codigo_equipo }}</strong>
+                <small>{{ item.docente }}</small>
+              </div>
+              <span class="status-chip">{{ item.estado }}</span>
+            </div>
           </div>
         </section>
 
-        <section v-else-if="page==='reparaciones'">
-          <div class="page-title"><div><p class="eyebrow">ÁREA TÉCNICA</p><h1>Fichas de reparación</h1><p>Seleccioná un pedido para documentar el trabajo.</p></div></div>
-          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Pedido</th><th>Equipo</th><th>Falla</th><th>Estado</th><th></th></tr></thead><tbody>
-            <tr v-for="r in requests" :key="r.id"><td>#{{r.id}}</td><td>{{r.equipment}} · {{r.asset}}</td><td>{{r.problem}}</td><td>{{r.status}}</td><td><button class="mini" @click="startRepair(r); repairForm={diagnosis:r.diagnosis||'',work:r.work||'',parts:r.parts||'',status:r.status==='Pendiente'?'En reparación':r.status}">Completar ficha</button></td></tr>
-          </tbody></table></div>
-            <form v-if="editingId" class="form-grid repair-editor" @submit.prevent="saveRepair(requests.find(r=>r.id===editingId))">
-              <h2 class="full">Ficha del pedido #{{editingId}}</h2><label>Diagnóstico<textarea v-model="repairForm.diagnosis" required placeholder="Describí la causa de la falla"></textarea></label><label>Trabajo realizado<textarea v-model="repairForm.work" required placeholder="Detallá las tareas realizadas"></textarea></label><label>Repuestos utilizados<input v-model="repairForm.parts" placeholder="Nombre y cantidad, o ninguno"/></label><label>Estado<select v-model="repairForm.status"><option>Pendiente</option><option>En reparación</option><option>Listo para retirar</option><option>Entregado</option></select></label><div class="full"><button class="primary">Guardar ficha</button></div>
+        <!-- PEDIDOS -->
+        <section v-if="page === 'pedidos'">
+          <div v-if="role === 'docente'" class="panel">
+            <h2>Registrar un pedido</h2>
+            <p class="muted">Completá los datos del equipo que necesita asistencia.</p>
+
+            <form class="form-grid" @submit.prevent="addRequest">
+              <div>
+                <label>Equipo</label>
+                <input
+                  v-model="requestForm.codigo_equipo"
+                  placeholder="Ej. Notebook 01"
+                  required
+                />
+              </div>
+
+              <div>
+                <label>Urgencia</label>
+                <select v-model="requestForm.urgencia">
+                  <option>Normal</option>
+                  <option>Media</option>
+                  <option>Alta</option>
+                </select>
+              </div>
+
+              <div class="full">
+                <label>Descripción de la falla</label>
+                <textarea
+                  v-model="requestForm.falla"
+                  rows="4"
+                  placeholder="Describí el problema..."
+                  required
+                ></textarea>
+              </div>
+
+              <button class="primary-button" type="submit" :disabled="busy">
+                Registrar pedido
+              </button>
             </form>
           </div>
+
+          <div class="panel">
+            <div class="panel-heading">
+              <div>
+                <h2>Pedidos registrados</h2>
+                <p class="muted">Seguimiento de solicitudes de servicio técnico.</p>
+              </div>
+              <input
+                v-model="search"
+                class="search-input"
+                placeholder="Buscar pedido..."
+              />
+            </div>
+
+            <div class="filter-row">
+              <label>Estado</label>
+              <select v-model="statusFilter">
+                <option>Todos</option>
+                <option>Pendiente</option>
+                <option>En revisión</option>
+                <option>En reparación</option>
+                <option>Finalizado</option>
+                <option>Cancelado</option>
+              </select>
+            </div>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Equipo</th>
+                    <th>Docente</th>
+                    <th>Falla</th>
+                    <th>Urgencia</th>
+                    <th>Estado</th>
+                    <th v-if="role === 'atencion' || role === 'admin'">Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in filteredRequests" :key="item.id">
+                    <td>{{ item.codigo_equipo }}</td>
+                    <td>{{ item.docente }}</td>
+                    <td>{{ item.falla }}</td>
+                    <td>{{ item.urgencia }}</td>
+                    <td>
+                      <span class="status-chip">{{ item.estado }}</span>
+                    </td>
+                    <td v-if="role === 'atencion' || role === 'admin'">
+                      <select
+                        :value="item.estado"
+                        @change="updateStatus(item, $event.target.value)"
+                      >
+                        <option>Pendiente</option>
+                        <option>En revisión</option>
+                        <option>En reparación</option>
+                        <option>Finalizado</option>
+                        <option>Cancelado</option>
+                      </select>
+                    </td>
+                  </tr>
+                  <tr v-if="filteredRequests.length === 0">
+                    <td colspan="6" class="empty-cell">
+                      No se encontraron pedidos.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
-        <section v-else-if="page==='repuestos'">
-          <div class="page-title"><div><p class="eyebrow">RECURSOS</p><h1>Control de repuestos</h1><p>Inventario de prueba para registrar recursos disponibles.</p></div><button class="primary" v-if="role==='Registro y Logística'" @click="showPartForm=!showPartForm">＋ Agregar repuesto</button></div>
-          <form v-if="showPartForm" class="panel form-grid" @submit.prevent="savePart"><label>Nombre del repuesto<input v-model="partForm.name" required maxlength="80"/></label><label>Cantidad disponible<input v-model.number="partForm.quantity" type="number" min="0" step="1" required/></label><div class="full"><button class="primary">Guardar repuesto</button></div></form>
-          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Repuesto</th><th>Cantidad</th><th>Estado</th></tr></thead><tbody><tr v-for="p in parts" :key="p.id"><td>{{p.name}}</td><td>{{p.quantity}}</td><td><span class="status ready">{{p.movement}}</span></td></tr></tbody></table></div></div>
+        <!-- REPARACIONES -->
+        <section v-if="page === 'reparaciones'">
+          <div class="panel">
+            <h2>Ficha de reparación</h2>
+            <p class="muted">Seleccioná un pedido para registrar el diagnóstico y el trabajo realizado.</p>
+
+            <label>Pedido</label>
+            <select v-model="selectedRequest">
+              <option value="">Seleccionar pedido</option>
+              <option
+                v-for="item in requests.filter(r => r.estado !== 'Cancelado')"
+                :key="item.id"
+                :value="item.id"
+              >
+                {{ item.codigo_equipo }} - {{ item.docente }}
+              </option>
+            </select>
+
+            <form class="form-grid" @submit.prevent="saveRepair">
+              <div class="full">
+                <label>Diagnóstico técnico</label>
+                <textarea
+                  v-model="repairForm.diagnostico"
+                  rows="3"
+                  required
+                ></textarea>
+              </div>
+
+              <div class="full">
+                <label>Trabajo realizado</label>
+                <textarea
+                  v-model="repairForm.trabajo_realizado"
+                  rows="3"
+                  required
+                ></textarea>
+              </div>
+
+              <div class="full">
+                <label>Repuestos utilizados</label>
+                <textarea
+                  v-model="repairForm.repuestos_usados"
+                  rows="2"
+                ></textarea>
+              </div>
+
+              <button class="primary-button" type="submit" :disabled="busy || !selectedRequest">
+                Guardar ficha
+              </button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h2>Pedidos para reparar</h2>
+            <div v-for="item in requests" :key="item.id" class="activity-row">
+              <div>
+                <strong>{{ item.codigo_equipo }}</strong>
+                <small>{{ item.estado }}</small>
+              </div>
+              <button class="secondary-button" @click="editRepair(item)">
+                Ver ficha
+              </button>
+            </div>
+          </div>
         </section>
 
-        <section v-else-if="page==='actas'">
-          <div class="page-title"><div><p class="eyebrow">ORGANIZACIÓN</p><h1>Actas de reuniones</h1><p>Registro de temas, participantes y decisiones (datos de prueba).</p></div></div>
-          <form class="panel form-grid" @submit.prevent="saveActa"><h2 class="full">Nueva acta</h2><label>Fecha<input v-model="actaForm.date" type="date" required/></label><label>Presentes (usar códigos ficticios)<input v-model="actaForm.attendees" placeholder="Ej.: Integrante A, Integrante B"/></label><label class="full">Temas tratados<textarea v-model="actaForm.topics" required></textarea></label><label class="full">Decisiones<textarea v-model="actaForm.decisions"></textarea></label><div class="full"><button class="primary">Guardar acta</button></div></form>
-          <div class="panel" v-for="a in actas" :key="a.id"><strong>Acta · {{a.date}}</strong><p>{{a.topics}}</p><p>{{a.decisions}}</p><small>Registro de demostración guardado en este navegador.</small></div>
+        <!-- REPUESTOS -->
+        <section v-if="page === 'repuestos'">
+          <div class="panel">
+            <h2>Agregar repuesto al inventario</h2>
+
+            <form class="form-grid" @submit.prevent="addPart">
+              <div>
+                <label>Nombre del repuesto</label>
+                <input
+                  v-model="partForm.nombre"
+                  placeholder="Ej. Memoria RAM"
+                  required
+                />
+              </div>
+
+              <div>
+                <label>Cantidad</label>
+                <input
+                  v-model.number="partForm.cantidad"
+                  type="number"
+                  min="0"
+                  required
+                />
+              </div>
+
+              <button class="primary-button" type="submit" :disabled="busy">
+                Agregar al inventario
+              </button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h2>Inventario disponible</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Repuesto</th>
+                    <th>Cantidad disponible</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="part in parts" :key="part.id">
+                    <td>{{ part.nombre }}</td>
+                    <td>{{ part.cantidad }}</td>
+                  </tr>
+                  <tr v-if="parts.length === 0">
+                    <td colspan="2" class="empty-cell">No hay repuestos cargados.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
-        <footer>© SERVITEC · Precooperativa escolar · Versión inicial de demostración</footer>
+        <!-- TESORERÍA -->
+        <section v-if="page === 'tesoreria'">
+          <div class="stats-grid">
+            <article class="stat-card">
+              <span>Total de ingresos</span>
+              <strong>{{ money(totalIncome) }}</strong>
+            </article>
+            <article class="stat-card">
+              <span>Total de egresos</span>
+              <strong>{{ money(totalExpenses) }}</strong>
+            </article>
+            <article class="stat-card">
+              <span>Saldo actual</span>
+              <strong>{{ money(balance) }}</strong>
+            </article>
+          </div>
+
+          <div class="panel">
+            <h2>Registrar movimiento de caja</h2>
+
+            <form class="form-grid" @submit.prevent="addCash">
+              <div>
+                <label>Tipo de movimiento</label>
+                <select v-model="cashForm.tipo">
+                  <option value="Ingreso">Ingreso</option>
+                  <option value="Egreso">Egreso</option>
+                </select>
+              </div>
+
+              <div>
+                <label>Monto</label>
+                <input
+                  v-model.number="cashForm.monto"
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                />
+              </div>
+
+              <div class="full">
+                <label>Concepto</label>
+                <input
+                  v-model="cashForm.concepto"
+                  placeholder="Ej. Compra de materiales"
+                  required
+                />
+              </div>
+
+              <button class="primary-button" type="submit" :disabled="busy">
+                Guardar movimiento
+              </button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h2>Movimientos de caja</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Tipo</th>
+                    <th>Concepto</th>
+                    <th>Monto</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="movement in cash" :key="movement.id">
+                    <td>{{ movement.fecha }}</td>
+                    <td>{{ movement.tipo }}</td>
+                    <td>{{ movement.concepto }}</td>
+                    <td>{{ money(movement.monto) }}</td>
+                  </tr>
+                  <tr v-if="cash.length === 0">
+                    <td colspan="4" class="empty-cell">Todavía no hay movimientos.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- USUARIOS -->
+        <section v-if="page === 'usuarios'">
+          <div class="panel">
+            <h2>Administración de usuarios</h2>
+            <p class="muted">
+              Asigná el sector correspondiente a cada integrante.
+            </p>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Nombre</th>
+                    <th>Rol actual</th>
+                    <th>Asignar rol</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="person in profiles" :key="person.id">
+                    <td>{{ person.nombre }}</td>
+                    <td>{{ person.rol }}</td>
+                    <td>
+                      <select
+                        :value="person.rol"
+                        @change="setRole(person, $event.target.value)"
+                      >
+                        <option value="docente">Docente</option>
+                        <option value="atencion">Atención y Comunicación</option>
+                        <option value="tecnico">Técnico</option>
+                        <option value="registro">Registro y Logística</option>
+                        <option value="tesorero">Tesorero</option>
+                        <option value="admin">Administrador</option>
+                      </select>
+                    </td>
+                  </tr>
+                  <tr v-if="profiles.length === 0">
+                    <td colspan="3" class="empty-cell">
+                      No hay usuarios para mostrar.
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <footer>
+          SERVITEC · Precooperativa escolar · Sistema de gestión
+        </footer>
       </main>
-    </div>
-
-    <div v-if="showRequestForm" class="modal-backdrop" @click.self="showRequestForm=false">
-      <form class="modal form-grid" @submit.prevent="submitRequest"><div class="modal-head full"><div><p class="eyebrow">SOLICITUD</p><h2>{{editingId?'Modificar pedido':'Solicitar reparación'}}</h2></div><button type="button" class="close" @click="showRequestForm=false">×</button></div>
-        <label>Docente / código de prueba<input v-model="form.teacher" required maxlength="100" placeholder="Ej.: Docente de prueba C"/></label>
-        <label>Tipo de equipo<select v-model="form.equipment"><option>Netbook</option><option>Notebook</option><option>PC de escritorio</option><option>Proyector</option><option>Otro</option></select></label>
-        <label>Código del equipo<input v-model="form.asset" required maxlength="40" placeholder="Ej.: NET-004"/></label>
-        <label>Urgencia<select v-model="form.urgency"><option>Alta</option><option>Media</option><option>Baja</option></select></label>
-        <label class="full">Descripción de la falla<textarea v-model="form.problem" required maxlength="500" placeholder="Explicá qué problema tiene el equipo"></textarea></label>
-        <p class="full form-hint">No ingreses información personal real. Esta versión usa datos de prueba.</p><div class="full modal-actions"><button type="button" class="secondary" @click="showRequestForm=false">Volver</button><button class="primary">{{editingId?'Guardar cambios':'Registrar pedido'}}</button></div>
-      </form>
     </div>
   </div>
 </template>
