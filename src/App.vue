@@ -229,13 +229,26 @@ async function submitAuth() {
   busy.value = true
 
   try {
-    if (authMode.value === 'signup') {
-      const { data, error: e } = await supabase.auth.signUp({
-        email: auth.value.email.trim(),
-        password: auth.value.password,
-        options: {
-          data: {
-            nombre: auth.value.nombre.trim()
+    
+  if (authMode.value === 'signup' && !auth.value.nombre.trim()) {
+    error.value = 'Ingresá tu nombre completo.'
+    return
+  }
+
+  if (authMode.value === 'signup') {
+    if (auth.value.password.length < 6) {
+      error.value = 'La contraseña debe tener al menos 6 caracteres.'
+      return
+    }
+
+    if (!/[A-Za-z]/.test(auth.value.password) || !/[0-9]/.test(auth.value.password)) {
+      error.value = 'La contraseña debe incluir letras y números.'
+      return
+    }
+  }
+
+  busy.value = true
+    
           }
         }
       })
@@ -526,13 +539,20 @@ onMounted(async () => {
     required
   />
 
-  <label>Contraseña</label>
-  <input
-    v-model="auth.password"
-    type="password"
-    placeholder="Ingresá tu contraseña"
-    required
-  />
+  
+<label>Contraseña</label>
+<input
+  v-model="auth.password"
+  type="password"
+  placeholder="Ingresá tu contraseña"
+  minlength="6"
+  required
+/>
+
+<small v-if="authMode === 'signup'" class="password-hint">
+  Mínimo 6 caracteres. Usá letras y números.
+</small>
+  
 
   <p v-if="success" class="login-success">{{ success }}</p>
 
