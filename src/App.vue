@@ -366,6 +366,8 @@ async function submitAuth() {
     busy.value = false
   }
 }
+
+  
   
 async function logout() {
   if (!supabase) return
@@ -765,6 +767,11 @@ onUnmounted(() => {
   authSubscription?.unsubscribe()
 })
 </script>
+
+
+
+
+
 <template>
   <div v-if="loading" class="loading-screen">
     <div class="loading-card">
