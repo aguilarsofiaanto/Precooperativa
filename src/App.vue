@@ -499,27 +499,41 @@ onMounted(async () => {
         <h1>SERVITEC</h1>
         <p class="muted">Sistema de gestión de la precooperativa</p>
 
-        <form @submit.prevent="submitAuth">
-          <label>Correo electrónico</label>
-          <input
-            v-model="auth.email"
-            type="email"
-            placeholder="Ingresá tu correo"
-            required
-          />
+        
+<form @submit.prevent="submitAuth">
+  <template v-if="authMode === 'signup'">
+    <label>Nombre completo</label>
+    <input
+      v-model="auth.nombre"
+      type="text"
+      placeholder="Ingresá tu nombre"
+      required
+    />
+  </template>
 
-          <label>Contraseña</label>
-          <input
-            v-model="auth.password"
-            type="password"
-            placeholder="Ingresá tu contraseña"
-            required
-          />
+  <label>Correo electrónico</label>
+  <input
+    v-model="auth.email"
+    type="email"
+    placeholder="Ingresá tu correo"
+    required
+  />
 
-          <button class="primary-button" type="submit" :disabled="busy">
-            {{ busy ? 'Procesando...' : authMode === 'login' ? 'Iniciar sesión' : 'Crear cuenta' }}
-          </button>
-        </form>
+  <label>Contraseña</label>
+  <input
+    v-model="auth.password"
+    type="password"
+    placeholder="Ingresá tu contraseña"
+    required
+  />
+
+  <p v-if="error" class="login-error">{{ error }}</p>
+
+  <button class="primary-button" type="submit" :disabled="busy">
+    {{ busy ? 'Procesando...' : authMode === 'login' ? 'Iniciar sesión' : 'Crear cuenta' }}
+  </button>
+</form>
+      
           <button class="link-button" @click="authMode = authMode === 'login' ? 'signup' : 'login'">
           {{ authMode === 'login' ? '¿No tenés cuenta? Registrate' : 'Ya tengo cuenta. Iniciar sesión' }}
         </button>
