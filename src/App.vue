@@ -15,7 +15,7 @@ const session = ref(null)
 const profile = ref(null)
 const loading = ref(true)
 const busy = ref(false)
-const error = ref('')
+const success = ref('')
 const notice = ref('')
 const authMode = ref('login')
 const auth = ref({ nombre: '', email: '', password: '' })
@@ -211,28 +211,32 @@ async function getProfile() {
 
   await loadAll()
 }
-  async function submitAuth() {
+  
+async function submitAuth() {
   error.value = ''
+  success.value = ''
 
   if (!auth.value.email.trim() || !auth.value.password) {
-    error.value = 'Completá correo y contraseña.'
+    error.value = 'Completá el correo y la contraseña.'
     return
   }
 
-  loading.value = true
+  if (authMode.value === 'signup' && !auth.value.nombre.trim()) {
+    error.value = 'Ingresá tu nombre completo.'
+    return
+  }
+
+  busy.value = true
 
   try {
     if (authMode.value === 'signup') {
-      if (!auth.value.nombre.trim()) {
-        error.value = 'Ingresá tu nombre.'
-        return
-      }
-
       const { data, error: e } = await supabase.auth.signUp({
         email: auth.value.email.trim(),
         password: auth.value.password,
         options: {
-          data: { nombre: auth.value.nombre.trim() }
+          data: {
+            nombre: auth.value.nombre.trim()
+          }
         }
       })
 
@@ -241,8 +245,9 @@ async function getProfile() {
       if (data.session) {
         session.value = data.session
         await getProfile()
+        success.value = '¡Tu cuenta fue creada correctamente!'
       } else {
-        error.value = 'Cuenta creada. Revisá tu correo para confirmar y después iniciá sesión.'
+        success.value = '¡Registro exitoso! Revisá tu correo para confirmar la cuenta antes de iniciar sesión.'
       }
     } else {
       const { data, error: e } = await supabase.auth.signInWithPassword({
@@ -254,15 +259,17 @@ async function getProfile() {
 
       session.value = data.session
       await getProfile()
+      success.value = '¡Inicio de sesión exitoso!'
     }
 
     auth.value.password = ''
   } catch (e) {
     error.value = fail(e)
   } finally {
-    loading.value = false
+    busy.value = false
   }
 }
+  
 
 async function logout() {
   await supabase.auth.signOut()
@@ -527,7 +534,7 @@ onMounted(async () => {
     required
   />
 
-  <p v-if="error" class="login-error">{{ error }}</p>
+  <p v-if="success" class="login-success">{{ success }}</p>
 
   <button class="primary-button" type="submit" :disabled="busy">
     {{ busy ? 'Procesando...' : authMode === 'login' ? 'Iniciar sesión' : 'Crear cuenta' }}
