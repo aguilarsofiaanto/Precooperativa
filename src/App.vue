@@ -502,7 +502,7 @@ onMounted(async () => {
         <form @submit.prevent="submitAuth">
           <label>Correo electrónico</label>
           <input
-            v-model="authForm.email"
+            v-model="auth.email"
             type="email"
             placeholder="Ingresá tu correo"
             required
@@ -510,7 +510,7 @@ onMounted(async () => {
 
           <label>Contraseña</label>
           <input
-            v-model="authForm.password"
+            v-model="auth.password"
             type="password"
             placeholder="Ingresá tu contraseña"
             required
