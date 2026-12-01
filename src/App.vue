@@ -520,8 +520,7 @@ onMounted(async () => {
             {{ busy ? 'Procesando...' : authMode === 'login' ? 'Iniciar sesión' : 'Crear cuenta' }}
           </button>
         </form>
-
-        <button class="link-button" @click="authMode = authMode === 'login' ? 'register' : 'login'">
+          <button class="link-button" @click="authMode = authMode === 'login' ? 'signup' : 'login'">
           {{ authMode === 'login' ? '¿No tenés cuenta? Registrate' : 'Ya tengo cuenta. Iniciar sesión' }}
         </button>
 
