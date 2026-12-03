@@ -1968,112 +1968,116 @@ function canAccessPage(target) {
 
     
 
-    <main v-if="!session" class="auth-screen">
-      <section class="auth-card">
+    
 
-        <div class="auth-brand">
-          <div class="brand-icon">S</div>
-          <div>
-            <p class="brand-name">SERVITEC</p>
-            <p class="brand-subtitle">Servicio técnico escolar</p>
-          </div>
-        </div>
+<main v-if="!session" class="auth-screen">
+  <section class="auth-card">
 
-        <div class="auth-heading">
-          <p class="eyebrow">PLATAFORMA DE GESTIÓN</p>
+    <div class="auth-brand">
+      <div>
+        <p class="brand-name">SERVITEC</p>
+        <p class="brand-subtitle">Servicio técnico escolar</p>
+      </div>
+    </div>
 
-          <h1>
-            {{ authMode === 'login' ? '¡Bienvenido!' : 'Crear una cuenta' }}
-          </h1>
+    <div class="auth-heading">
+      <h1>
+        {{ authMode === 'login' ? 'Bienvenidos' : 'Crear una cuenta' }}
+      </h1>
+      <p>
+        {{
+          authMode === 'login'
+            ? 'Ingresá para continuar con tu espacio de trabajo.'
+            : 'Completá tus datos para registrarte.'
+        }}
+      </p>
+    </div>
 
-          <p>
-            {{
-              authMode === 'login'
-                ? 'Ingresá para continuar con tu espacio de trabajo.'
-                : 'Registrate para acceder a la plataforma SERVITEC.'
-            }}
-          </p>
-        </div>
+    <form class="auth-form" @submit.prevent="submitAuth">
 
-        <form class="auth-form" @submit.prevent="submitAuth">
+      <div v-if="authMode === 'register'" class="field">
+        <label for="register-name">Nombre completo</label>
+        <input
+          id="register-name"
+          v-model="loginForm.nombre"
+          type="text"
+          placeholder="Ingresá tu nombre"
+          autocomplete="name"
+          required
+        />
+      </div>
 
-          <div v-if="authMode === 'register'" class="field">
-            <label for="register-name">Nombre completo</label>
-            <input
-              id="register-name"
-              v-model="loginForm.nombre"
-              type="text"
-              placeholder="Ingresá tu nombre"
-              autocomplete="name"
-              required
-            />
-          </div>
+      <div class="field">
+        <label for="auth-email">Correo electrónico</label>
+        <input
+          id="auth-email"
+          v-model="loginForm.email"
+          type="email"
+          placeholder="nombre@correo.com"
+          autocomplete="email"
+          required
+        />
+      </div>
 
-          <div class="field">
-            <label for="auth-email">Correo electrónico</label>
-            <input
-              id="auth-email"
-              v-model="loginForm.email"
-              type="email"
-              placeholder="nombre@correo.com"
-              autocomplete="email"
-              required
-            />
-          </div>
+      <div class="field">
+        <label for="auth-password">Contraseña</label>
+        <input
+          id="auth-password"
+          v-model="loginForm.password"
+          type="password"
+          placeholder="Mínimo 6 caracteres"
+          :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"
+          minlength="6"
+          required
+        />
+      </div>
 
-          <div class="field">
-            <label for="auth-password">Contraseña</label>
-            <input
-              id="auth-password"
-              v-model="loginForm.password"
-              type="password"
-              placeholder="Mínimo 6 caracteres"
-              :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"
-              minlength="6"
-              required
-            />
-          </div>
+      <p v-if="authError" style="color:#dc2626; font-size:14px; margin:10px 0;">
+        {{ authError }}
+      </p>
 
-          <button
-            type="submit"
-            class="primary-button auth-submit"
-            :disabled="authLoading"
-          >
-            {{
-              authLoading
-                ? 'Procesando...'
-                : authMode === 'login'
-                  ? 'Ingresar'
-                  : 'Crear cuenta'
-            }}
-          </button>
+      <p v-if="authInfo" style="color:#16834a; font-size:14px; margin:10px 0;">
+        {{ authInfo }}
+      </p>
 
-        </form>
+      <button
+        type="submit"
+        class="primary-button auth-submit"
+        :disabled="authBusy"
+        style="width:100%; min-height:48px; border-radius:12px; font-size:16px; font-weight:600;"
+      >
+        {{
+          authBusy
+            ? 'Procesando...'
+            : authMode === 'login'
+              ? 'Iniciar sesión'
+              : 'Crear cuenta'
+        }}
+      </button>
 
-        <div class="auth-switch">
-          <span>
-            {{
-              authMode === 'login'
-                ? '¿Todavía no tenés una cuenta?'
-                : '¿Ya tenés una cuenta?'
-            }}
-          </span>
+    </form>
 
-          <button
-            type="button"
-            class="text-button"
-            @click="setAuthMode(authMode === 'login' ? 'register' : 'login')"
-          >
-            {{ authMode === 'login' ? 'Registrarme' : 'Iniciar sesión' }}
-          </button>
-        </div>
+    <div style="display:flex; flex-direction:column; align-items:center; gap:12px; margin-top:24px; padding-top:20px; border-top:1px solid #e5e7eb;">
+      <span style="font-size:14px; color:#64748b;">
+        {{
+          authMode === 'login'
+            ? '¿Todavía no tenés una cuenta?'
+            : '¿Ya tenés una cuenta?'
+        }}
+      </span>
 
-        <p class="auth-footer">
-          SERVITEC · Gestión y soporte técnico
-        </p>
+      <button
+        type="button"
+        @click="setAuthMode(authMode === 'login' ? 'register' : 'login')"
+        style="width:100%; min-height:46px; border:1px solid #cbd5e1; border-radius:12px; background:#f8fafc; color:#1e40af; font-size:15px; font-weight:600; cursor:pointer;"
+      >
+        {{ authMode === 'login' ? 'Registrarme' : 'Iniciar sesión' }}
+      </button>
+    </div>
 
-      </section>
-    </main>
+  </section>
+</main>
+
 
 
     <div v-else class="main-layout">
