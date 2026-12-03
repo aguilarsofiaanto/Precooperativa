@@ -1,11 +1,8 @@
-
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { supabase } from './supabase.js'
 
-// ============================================
-// SERVITEC - CONFIGURACIÓN GENERAL
-// ============================================
+
 
 const cloud = Boolean(supabase)
 
@@ -45,9 +42,7 @@ const roleKeys = {
   Tesorero: 'tesorero'
 }
 
-// ============================================
-// PERMISOS
-// ============================================
+  
 
 const isAdmin = computed(() => role.value === 'Administrador')
 
@@ -69,9 +64,7 @@ const canTreasury = computed(() =>
 
 const canSeeStats = computed(() => role.value !== 'Docente')
 
-// ============================================
-// NAVEGACIÓN Y AVISOS
-// ============================================
+
 
 const page = ref('inicio')
 const notice = ref('')
@@ -115,9 +108,7 @@ function goTo(target) {
   page.value = target
 }
 
-// ============================================
-// DATOS PRINCIPALES
-// ============================================
+
 
 const requests = ref([
   {
@@ -197,9 +188,7 @@ const cash = ref([
   }
 ])
 
-// ============================================
-// FORMULARIOS
-// ============================================
+
 
 function blankRequest() {
   return {
@@ -253,9 +242,7 @@ const cashForm = ref({
   amount: ''
 })
 
-// ============================================
-// BÚSQUEDA Y FILTROS
-// ============================================
+
 
 const search = ref('')
 const filterStatus = ref('Todos')
@@ -294,9 +281,8 @@ const filteredRequests = computed(() => {
   return result
 })
 
-// ============================================
-// ESTADÍSTICAS
-// ============================================
+
+  
 
 const stats = computed(() => ({
   total: requests.value.length,
@@ -339,9 +325,7 @@ const greetingName = computed(() => {
   return name.trim().split(/\s+/)[0]
 })
 
-// ============================================
-// FUNCIONES AUXILIARES
-// ============================================
+
 
 function money(value) {
   return Number(value || 0).toLocaleString('es-AR', {
@@ -395,13 +379,8 @@ function authMessage(error) {
   return error?.message || 'No se pudo completar la operación.'
 }
 
-// ============================================
-// FIN DE LA PARTE 1
-// ============================================
 
-// ============================================
-// AUTENTICACIÓN: REGISTRO E INICIO DE SESIÓN
-// ============================================
+  
 
 async function submitAuth() {
   authError.value = ''
@@ -487,9 +466,9 @@ async function submitAuth() {
   }
 }
 
-// ============================================
+
 // CARGAR PERFIL DEL USUARIO
-// ============================================
+
 
 async function loadProfile(user) {
   if (!user || !cloud) return
@@ -532,9 +511,8 @@ async function loadProfile(user) {
   }
 }
 
-// ============================================
-// CERRAR SESIÓN
-// ============================================
+
+// CERRAR SECCIÓN 
 
 async function signOut() {
   try {
@@ -563,9 +541,9 @@ async function signOut() {
   }
 }
 
-// ============================================
+
 // CARGAR USUARIOS PARA ADMINISTRACIÓN
-// ============================================
+
 
 async function loadProfiles() {
   if (!cloud || !isAdmin.value) return
@@ -593,9 +571,8 @@ async function loadProfiles() {
   }
 }
 
-// ============================================
-// CAMBIAR ROL DE UN USUARIO
-// ============================================
+
+  
 
 async function changeRole(profile, newRole) {
   if (!cloud || !isAdmin.value) return
@@ -625,9 +602,7 @@ async function changeRole(profile, newRole) {
   }
 }
 
-// ============================================
-// CONVERSIÓN DE DATOS DE SUPABASE
-// ============================================
+
 
 function normalizeRequest(item) {
   return {
@@ -704,9 +679,7 @@ function normalizeCash(item) {
   }
 }
 
-// ============================================
-// CARGAR DATOS DESDE SUPABASE
-// ============================================
+
 
 async function loadCloud() {
   if (!cloud || !session.value?.user) return
@@ -772,9 +745,7 @@ async function loadCloud() {
   }
 }
 
-// ============================================
-// GUARDAR Y RECUPERAR DATOS LOCALES
-// ============================================
+
 
 function loadLocal() {
   try {
@@ -836,9 +807,7 @@ async function refreshData() {
   }
 }
 
-// ============================================
-// CONTROL AUTOMÁTICO DE SESIÓN
-// ============================================
+
 
 let authSubscription = null
 
@@ -885,9 +854,7 @@ onMounted(async () => {
   authSubscription = listener.subscription
 })
 
-// ============================================
-// LIMPIEZA AL SALIR
-// ============================================
+
 
 onUnmounted(() => {
   if (authSubscription) {
@@ -899,9 +866,6 @@ onUnmounted(() => {
   }
 })
 
-// ============================================
-// GUARDADO AUTOMÁTICO LOCAL
-// ============================================
 
 watch(
   [requests, parts, actas, movements, cash],
@@ -911,13 +875,10 @@ watch(
   { deep: true }
 )
 
-// FIN DE LA PARTE 2
 
 
 
-// ============================================
-// PEDIDOS: ABRIR Y CERRAR FORMULARIO
-// ============================================
+
 
 function openRequestForm() {
   editingId.value = null
@@ -931,9 +892,7 @@ function closeRequestForm() {
   form.value = blankRequest()
 }
 
-// ============================================
-// EDITAR PEDIDO
-// ============================================
+
 
 function editRequest(item) {
   if (!canManageRequests.value && !isAdmin.value) {
@@ -953,9 +912,6 @@ function editRequest(item) {
   showRequestForm.value = true
 }
 
-// ============================================
-// GUARDAR PEDIDO
-// ============================================
 
 async function saveRequest() {
   const equipment = form.value.equipment.trim()
@@ -1066,9 +1022,7 @@ async function saveRequest() {
   }
 }
 
-// ============================================
-// CANCELAR PEDIDO
-// ============================================
+
 
 async function cancelRequest(item) {
   if (!item?.id) return
@@ -1116,9 +1070,6 @@ async function cancelRequest(item) {
   }
 }
 
-// ============================================
-// CAMBIAR ESTADO DEL PEDIDO
-// ============================================
 
 async function changeStatus(item, newStatus) {
   if (!item?.id) return
@@ -1180,9 +1131,6 @@ async function changeStatus(item, newStatus) {
   }
 }
 
-// ============================================
-// ABRIR FICHA DE REPARACIÓN
-// ============================================
 
 function openRepair(item) {
   if (!canEditRepair.value && !isAdmin.value) {
@@ -1206,9 +1154,7 @@ function openRepair(item) {
   page.value = 'reparaciones'
 }
 
-// ============================================
-// GUARDAR FICHA DE REPARACIÓN
-// ============================================
+
 
   
 
@@ -1336,23 +1282,12 @@ async function saveRepair() {
   }
 }
   
-// ============================================
-// OBTENER PEDIDO SELECCIONADO
-// ============================================
-
 const selectedRequest = computed(() =>
   requests.value.find(item => item.id === editingId.value) || null
 )
 
-// ============================================
-// FIN DE LA PARTE 3
-// ============================================
 
-
-
-// ============================================
-// INVENTARIO: ABRIR FORMULARIO
-// ============================================
+  
 
 function openPartForm() {
   if (!canRegistro.value && !canEditRepair.value && !isAdmin.value) {
@@ -1377,9 +1312,6 @@ function closePartForm() {
   }
 }
 
-// ============================================
-// GUARDAR REPUESTO NUEVO
-// ============================================
 
 async function savePart() {
   if (!canRegistro.value && !isAdmin.value) {
@@ -1429,9 +1361,6 @@ async function savePart() {
   }
 }
 
-// ============================================
-// BUSCAR REPUESTO
-// ============================================
 
 function findPart(id) {
   return parts.value.find(
@@ -1439,9 +1368,7 @@ function findPart(id) {
   )
 }
 
-// ============================================
-// ABRIR FORMULARIO DE MOVIMIENTO
-// ============================================
+
 
 function openMoveForm(part = null) {
   if (!canRegistro.value && !canEditRepair.value && !isAdmin.value) {
@@ -1470,9 +1397,6 @@ function closeMoveForm() {
   }
 }
 
-// ============================================
-// GUARDAR MOVIMIENTO DE STOCK
-// ============================================
 
 async function saveMovement() {
   if (!canRegistro.value && !isAdmin.value) {
@@ -1565,9 +1489,7 @@ async function saveMovement() {
   }
 }
 
-// ============================================
-// HISTORIAL DE MOVIMIENTOS
-// ============================================
+
 
 const movementHistory = computed(() => {
   return [...movements.value].sort((a, b) => {
@@ -1578,9 +1500,7 @@ const movementHistory = computed(() => {
   })
 })
 
-// ============================================
-// RESUMEN DEL INVENTARIO
-// ============================================
+
 
 const inventorySummary = computed(() => {
   const totalTypes = parts.value.length
@@ -1607,17 +1527,9 @@ const inventorySummary = computed(() => {
   }
 })
 
-// ============================================
-// FIN DE LA PARTE 4
-// ============================================
 
 
-
-
-
-// ============================================
-// ACTAS: ABRIR Y CERRAR FORMULARIO
-// ============================================
+  
 
 function openActaForm() {
   if (!canRegistro.value && !isAdmin.value) {
@@ -1646,9 +1558,9 @@ function closeActaForm() {
   }
 }
 
-// ============================================
+
 // GUARDAR ACTA
-// ============================================
+
 
 async function saveActa() {
   if (!canRegistro.value && !isAdmin.value) {
@@ -1711,9 +1623,7 @@ async function saveActa() {
   }
 }
 
-// ============================================
-// ACTAS: DATOS PARA MOSTRAR
-// ============================================
+
 
 const orderedActas = computed(() =>
   [...actas.value].sort((a, b) => {
@@ -1723,9 +1633,9 @@ const orderedActas = computed(() =>
   })
 )
 
-// ============================================
+
 // TESORERÍA: PERMISOS Y FORMULARIO
-// ============================================
+
 
 function openCashForm() {
   if (!canTreasury.value) {
@@ -1754,9 +1664,7 @@ function closeCashForm() {
   }
 }
 
-// ============================================
-// GUARDAR MOVIMIENTO DE CAJA
-// ============================================
+
 
 async function saveCash() {
   if (!canTreasury.value) {
@@ -1830,9 +1738,9 @@ async function saveCash() {
   }
 }
 
-// ============================================
+
 // TESORERÍA: HISTORIAL
-// ============================================
+
 
 const orderedCash = computed(() =>
   [...cash.value].sort((a, b) => {
@@ -1842,9 +1750,7 @@ const orderedCash = computed(() =>
   })
 )
 
-// ============================================
-// RESUMEN DE TESORERÍA
-// ============================================
+
 
 const treasurySummary = computed(() => {
   const totals = cashTotals.value
@@ -1857,14 +1763,7 @@ const treasurySummary = computed(() => {
   }
 })
 
-// ============================================
-// FIN DE LA PARTE 5
-// ============================================
 
-
-// ==============================
-// PARTE 6: ESTADÍSTICAS E INFORMES
-// ==============================
 
 const recentRequests = computed(() => {
   return [...requests.value]
@@ -2043,9 +1942,6 @@ function canAccessPage(target) {
   return Boolean(permissions[target])
 }
 
-// ==============================
-// FIN DEL SCRIPT
-// ==============================
 </script>
 
 
@@ -2070,9 +1966,7 @@ function canAccessPage(target) {
       </div>
     </transition>
 
-    <!-- ========================= -->
-    <!-- PANTALLA DE AUTENTICACIÓN -->
-    <!-- ========================= -->
+    
 
     <main v-if="!session" class="auth-screen">
       <section class="auth-card">
@@ -2181,13 +2075,10 @@ function canAccessPage(target) {
       </section>
     </main>
 
-    <!-- ========================= -->
-    <!-- APLICACIÓN PRINCIPAL -->
-    <!-- ========================= -->
 
     <div v-else class="main-layout">
 
-      <!-- BARRA LATERAL -->
+
       <aside class="sidebar">
 
         <div class="sidebar-brand">
@@ -2492,9 +2383,7 @@ function canAccessPage(target) {
 
         </section>
 
-        <!-- ========================= -->
-        <!-- PÁGINA DE PEDIDOS -->
-        <!-- ========================= -->
+        
 
         <section v-else-if="page === 'pedidos'" class="page-content">
 
@@ -2614,7 +2503,7 @@ function canAccessPage(target) {
 
           </div>
 
-          <!-- FORMULARIO DE PEDIDO -->
+          
 
           <div v-if="showRequestForm" class="modal-backdrop">
             <section class="modal-card">
@@ -2715,9 +2604,7 @@ function canAccessPage(target) {
 
         </section>
 
-        <!-- ========================= -->
-        <!-- PÁGINA DE REPARACIONES -->
-        <!-- ========================= -->
+        
 
         <section v-else-if="page === 'reparaciones'" class="page-content">
 
@@ -2869,11 +2756,7 @@ function canAccessPage(target) {
 
         </section>
 
-        <!-- LA APLICACIÓN CONTINÚA EN LA PARTE 9 -->
 
-                <!-- ========================= -->
-        <!-- PÁGINA DE INVENTARIO -->
-        <!-- ========================= -->
 
         <section v-else-if="page === 'inventario'" class="page-content">
 
@@ -2959,10 +2842,8 @@ function canAccessPage(target) {
                 </tbody>
               </table>
             </div>
-          </div>
 
-          <!-- FORMULARIO DE REPUESTO -->
-
+            
           <div v-if="showPartForm" class="modal-backdrop">
             <section class="modal-card">
 
@@ -3023,10 +2904,7 @@ function canAccessPage(target) {
 
         </section>
 
-        <!-- ========================= -->
-        <!-- PÁGINA DE MOVIMIENTOS -->
-        <!-- ========================= -->
-
+        
         <section v-else-if="page === 'movimientos'" class="page-content">
 
           <div class="page-title">
@@ -3102,7 +2980,7 @@ function canAccessPage(target) {
             </div>
           </div>
 
-          <!-- FORMULARIO DE MOVIMIENTO -->
+          
 
           <div v-if="showMoveForm" class="modal-backdrop">
             <section class="modal-card">
@@ -3185,9 +3063,7 @@ function canAccessPage(target) {
 
         </section>
 
-        <!-- ========================= -->
-        <!-- PÁGINA DE ACTAS -->
-        <!-- ========================= -->
+        
 
         <section v-else-if="page === 'actas'" class="page-content">
 
@@ -3237,7 +3113,7 @@ function canAccessPage(target) {
 
           </div>
 
-          <!-- FORMULARIO DE ACTA -->
+          
 
           <div v-if="showActaForm" class="modal-backdrop">
             <section class="modal-card">
@@ -3318,9 +3194,7 @@ function canAccessPage(target) {
 
         </section>
 
-        <!-- ========================= -->
-        <!-- PÁGINA DE TESORERÍA -->
-        <!-- ========================= -->
+        
 
         <section v-else-if="page === 'tesoreria'" class="page-content">
 
@@ -3430,7 +3304,7 @@ function canAccessPage(target) {
             </div>
           </div>
 
-          <!-- FORMULARIO DE CAJA -->
+          
 
           <div v-if="showCashForm" class="modal-backdrop">
             <section class="modal-card">
@@ -3500,9 +3374,7 @@ function canAccessPage(target) {
           </div>
 
         </section>
-        <!-- ========================= -->
-        <!-- PÁGINA DE ESTADÍSTICAS -->
-        <!-- ========================= -->
+
 
         <section v-else-if="page === 'estadisticas'" class="page-content">
           <div class="page-title">
@@ -3688,9 +3560,7 @@ function canAccessPage(target) {
           </div>
         </section>
 
-        <!-- ========================= -->
-        <!-- ADMINISTRACIÓN DE USUARIOS -->
-        <!-- ========================= -->
+        
 
         <section v-else-if="page === 'usuarios' && isAdmin" class="page-content">
           <div class="page-title">
@@ -3766,7 +3636,7 @@ function canAccessPage(target) {
           </div>
         </section>
 
-        <!-- PÁGINA SIN PERMISOS -->
+        
 
         <section v-else class="page-content">
           <div class="content-card empty-state">
