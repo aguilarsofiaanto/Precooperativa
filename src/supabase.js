@@ -1,6 +1,15 @@
+
 import { createClient } from '@supabase/supabase-js'
 
-const supabaseUrl = 'TU_URL_DE_SUPABASE'
-const supabaseKey = 'TU_CLAVE_PUBLICA'
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
+const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY
 
-export const supabase = createClient(supabaseUrl, supabaseKey)
+const configurado =
+  typeof supabaseUrl === 'string' &&
+  /^https?:\/\//.test(supabaseUrl) &&
+  typeof supabaseKey === 'string' &&
+  supabaseKey.length > 20
+
+export const supabase = configurado
+  ? createClient(supabaseUrl, supabaseKey)
+  : null
