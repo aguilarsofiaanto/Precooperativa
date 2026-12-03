@@ -2255,11 +2255,8 @@ function canAccessPage(target) {
           </div>
         </header>
 
-        <!-- CONTENIDO DE LAS PÁGINAS: CONTINÚA EN PARTE 8 -->
 
-            <!-- ========================= -->
-        <!-- PÁGINA DE INICIO -->
-        <!-- ========================= -->
+        
 
         <section v-if="page === 'inicio'" class="page-content">
 
