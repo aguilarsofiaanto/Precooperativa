@@ -1,3657 +1,830 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { supabase } from './supabase.js'
+import { computed, onMounted, ref, watch } from 'vue'
+import BarChart from './components/BarChart.vue'
+import { summarize } from './indicators.js'
+import { supabase, supabaseUrl, supabaseKey } from './supabase.js'
+
+const role = ref('Docente')
+const page = ref('inicio')
+const search = ref('')
+const filterStatus = ref('Todos')
+const notice = ref('')
+
+const demoRequests = [
+  { id: 1001, teacher: 'Docente de prueba A', equipment: 'Netbook', asset: 'NET-001', problem: 'No enciende', urgency: 'Alta', date: '2026-10-29', status: 'Pendiente', diagnosis: '', work: '', parts: '' },
+  { id: 1002, teacher: 'Docente de prueba B', equipment: 'Notebook', asset: 'NOTE-002', problem: 'La batería no carga', urgency: 'Media', date: '2026-10-28', status: 'En reparación', diagnosis: 'Batería agotada (simulado)', work: 'Revisión inicial', parts: 'Ninguno' },
+  { id: 1003, teacher: 'Docente de prueba A', equipment: 'Netbook', asset: 'NET-003', problem: 'Teclado con fallas', urgency: 'Baja', date: '2026-10-24', status: 'Listo para retirar', diagnosis: 'Tecla dañada (simulado)', work: 'Limpieza y prueba', parts: 'Teclado (simulado)' }
+]
+const requests = ref([])
+const parts = ref([
+  { id: 1, name: 'Cargador universal (dato de prueba)', quantity: 3, movement: 'Disponible' },
+  { id: 2, name: 'Teclado compatible (dato de prueba)', quantity: 1, movement: 'Disponible' }
+])
+const showRequestForm = ref(false)
+const showPartForm = ref(false)
+const editingId = ref(null)
+const form = ref(blankRequest())
+const partForm = ref({ name: '', quantity: 1 })
+const repairForm = ref({ diagnosis: '', work: '', parts: '', status: 'En reparación' })
+const actaForm = ref({ date: '', attendees: '', topics: '', decisions: '' })
+const actas = ref([])
+const movements = ref([])
+const moveForm = ref({ partId: '', type: 'Ingreso', quantity: 1, note: '' })
+const showMoveForm = ref(false)
+const moveTypes = ['Ingreso', 'Retiro', 'Devolución']
+const ALL_STATES = ['Pendiente', 'En reparación', 'Listo para retirar', 'Entregado', 'Cancelado']
+const TECH_STATES = ['En reparación', 'Listo para retirar', 'Entregado']
+const demoCash = [
+  { id: 1, date: '2026-10-20', type: 'Ingreso', concept: 'Aporte inicial de integrantes (dato de prueba)', amount: 5000 },
+  { id: 2, date: '2026-10-25', type: 'Egreso', concept: 'Compra de cargadores (dato de prueba)', amount: 1800 }
+]
+const cash = ref([])
+const cashForm = ref({ date: '', type: 'Ingreso', concept: '', amount: '' })
+
+const loadState = ref('ready')
+const loadWarning = ref(false)
+const lastUpdate = ref('')
+const dashMonth = ref('Todos')
+const reportFrom = ref(supabase ? '' : '2026-10-01')
+const reportTo = ref(supabase ? '' : '2026-10-31')
+const defaultNote = `En el período hubo 3 pedidos de prueba. Solo 1 está terminado (33 %), por debajo de la meta del 60 %. El pedido urgente del equipo NET-001 sigue pendiente, por eso tampoco se cumple la meta de 0 urgentes sin atender.
+
+Con tres pedidos no se puede saber si esto es un patrón o algo puntual. Para sacar conclusiones hacen falta datos de varios meses y la fecha de cierre de cada pedido, que hoy no se registra.
+
+Acción 1: atender primero los pedidos de urgencia Alta; Atención y Comunicación los revisa al empezar cada jornada.
+Acción 2: agregar la fecha de cierre a la ficha de reparación para poder medir cuánto tarda cada pedido.`
+const reportNote = ref(supabase ? '' : defaultNote)
 
 
+function errText(error) {
+  if (!error) return ''
+  if (error.code === '42501') return 'No tenés permiso para hacer esto.'
+  if (error.code === '23505') return 'Ya existe un registro con ese nombre.'
+  const m = String(error.message || '')
+  if (m.includes('stock_insuficiente')) return 'No hay stock suficiente para ese retiro.'
+  if (m.includes('sin_permiso')) return 'No tenés permiso para hacer esto.'
+  return 'No se pudo completar la operación en la base de datos.'
+}
+const PARTS_MARK = '\n\nRepuestos usados: '
+async function loadCloud() {
+  if (!supabase || !session.value) return
+  loadState.value = 'loading'
+  const staff = role.value !== 'Docente'
+  const [p, r, a, c, m, pf] = await Promise.all([
+    supabase.from('pedidos').select('*, fichas_reparacion(*)').order('created_at', { ascending: false }),
+    supabase.from('repuestos').select('*').order('nombre'),
+    supabase.from('actas').select('*').order('fecha', { ascending: false }),
+    supabase.from('movimientos_caja').select('*').order('fecha', { ascending: false }),
+    supabase.from('movimientos_repuestos').select('*').order('fecha', { ascending: false }).limit(30),
+    staff ? supabase.from('perfiles').select('id, nombre') : Promise.resolve({ data: [] })
+  ])
+  if (p.error) { console.error(p.error); loadState.value = 'error'; announce(errText(p.error)); return }
+  profileNames.value = Object.fromEntries((pf.data || []).map(x => [x.id, x.nombre]))
+  requests.value = (p.data || []).map(row => {
+    const f = [...(row.fichas_reparacion || [])].sort((x, y) => y.id - x.id)[0]
+    const raw = f ? (f.trabajo_realizado || '') : ''
+    const i = raw.lastIndexOf(PARTS_MARK)
+    return { id: row.id, teacher: row.docente, equipment: row.equipo, asset: row.codigo_equipo, problem: row.falla, urgency: row.urgencia,
+      date: String(row.created_at).slice(0, 10), status: row.estado, diagnosis: f ? f.diagnostico : '',
+      work: i >= 0 ? raw.slice(0, i) : raw, parts: i >= 0 ? raw.slice(i + PARTS_MARK.length) : '', fichaId: f ? f.id : null, technician: f ? f.tecnico_id : null }
+  })
+  parts.value = (r.data || []).map(x => ({ id: x.id, name: x.nombre, quantity: Number(x.cantidad), movement: 'Disponible' }))
+  const partName = Object.fromEntries((r.data || []).map(x => [x.id, x.nombre]))
+  movements.value = (m.data || []).map(x => ({ id: x.id, partName: partName[x.repuesto_id] || '—', type: x.tipo, quantity: x.cantidad, date: String(x.fecha).slice(0, 10), note: x.observaciones || '', by: x.responsable_id }))
+  actas.value = (a.data || []).map(x => ({ id: x.id, date: x.fecha, attendees: x.presentes, topics: x.temas, decisions: x.decisiones || '', by: x.creado_por }))
+  cash.value = (c.data || []).map(x => ({ id: x.id, date: x.fecha, type: x.tipo, concept: x.concepto, amount: Number(x.monto || 0), by: x.responsable_id }))
+  lastUpdate.value = new Date().toLocaleString('es-AR')
+  loadState.value = (r.error || a.error || c.error || m.error) ? 'error' : 'ready'
+}
+async function submitRequestCloud() {
+  const f = form.value
+  const fields = { docente: f.teacher.trim(), equipo: f.equipment, codigo_equipo: f.asset.trim(), falla: f.problem.trim(), urgencia: f.urgency }
+  const { error } = editingId.value
+    ? await supabase.from('pedidos').update({ ...fields, updated_at: new Date().toISOString() }).eq('id', editingId.value)
+    : await supabase.from('pedidos').insert({ ...fields, docente_id: session.value.user.id })
+  if (error) { announce(errText(error)); return }
+  showRequestForm.value = false
+  announce(editingId.value ? 'Pedido modificado.' : 'Pedido registrado.')
+  await loadCloud()
+}
+async function cancelRequestCloud(item) {
+  const { error } = await supabase.from('pedidos').update({ estado: 'Cancelado', updated_at: new Date().toISOString() }).eq('id', item.id)
+  if (error) { announce(errText(error)); return }
+  announce('Pedido cancelado; se conservó en el historial.')
+  await loadCloud()
+}
+async function saveRepairCloud(item) {
+  const r = repairForm.value
+  const extra = (r.parts || '').trim()
+  const work = r.work.trim() + (extra ? PARTS_MARK + extra : '')
+  const e1 = (await supabase.from('pedidos').update({ estado: r.status, updated_at: new Date().toISOString() }).eq('id', item.id)).error
+  if (e1) { announce(errText(e1)); return }
+  const row = { diagnostico: r.diagnosis.trim(), trabajo_realizado: work }
+  const { error } = item.fichaId
+    ? await supabase.from('fichas_reparacion').update(row).eq('id', item.fichaId)
+    : await supabase.from('fichas_reparacion').insert({ ...row, pedido_id: item.id, tecnico_id: session.value.user.id })
+  if (error) { announce(errText(error)); return }
+  editingId.value = null
+  announce('Ficha de reparación guardada.')
+  await loadCloud()
+}
+async function changeStatus(item, newStatus) {
+  if (!newStatus || newStatus === item.status) return
+  if (!statusChoices.value.includes(newStatus)) return
+  if (['Cancelado', 'Entregado'].includes(item.status)) { announce('Este pedido ya está cerrado.'); return }
+  if (supabase) {
+    const { error } = await supabase.from('pedidos').update({ estado: newStatus, updated_at: new Date().toISOString() }).eq('id', item.id)
+    if (error) { announce(errText(error)); await loadCloud(); return }
+    announce('Estado actualizado.')
+    await loadCloud()
+  } else {
+    item.status = newStatus
+    announce('Estado actualizado.')
+  }
+}
+async function saveMovement() {
+  if (!canRegistro.value) return
+  const f = moveForm.value
+  const part = parts.value.find(x => String(x.id) === String(f.partId))
+  const qty = Number(f.quantity)
+  if (!part || !Number.isInteger(qty) || qty <= 0) { announce('Elegí un repuesto y una cantidad entera mayor que cero.'); return }
+  const delta = f.type === 'Retiro' ? -qty : qty
+  if (part.quantity + delta < 0) { announce('No hay stock suficiente para ese retiro.'); return }
+  if (supabase) {
+    const { error } = await supabase.rpc('registrar_movimiento_repuesto', { p_repuesto: part.id, p_tipo: f.type, p_cantidad: qty, p_observaciones: f.note.trim() || null })
+    if (error) { console.error(error); announce(errText(error)); return }
+    await loadCloud()
+  } else {
+    part.quantity += delta
+    movements.value.unshift({ id: Date.now(), partName: part.name, type: f.type, quantity: qty, date: new Date().toISOString().slice(0, 10), note: f.note.trim(), by: null })
+  }
+  moveForm.value = { partId: '', type: 'Ingreso', quantity: 1, note: '' }
+  showMoveForm.value = false
+  announce('Movimiento de repuesto registrado.')
+}
+async function savePartCloud() {
+  const { error } = await supabase.from('repuestos').insert({ nombre: partForm.value.name.trim(), cantidad: Number(partForm.value.quantity) })
+  if (error) { announce(errText(error)); return }
+  partForm.value = { name: '', quantity: 1 }
+  showPartForm.value = false
+  announce('Repuesto registrado.')
+  await loadCloud()
+}
+async function saveActaCloud() {
+  const a = actaForm.value
+  const { error } = await supabase.from('actas').insert({ fecha: a.date, presentes: a.attendees.trim() || 'Sin registrar', temas: a.topics.trim(), decisiones: a.decisions.trim(), creado_por: session.value.user.id })
+  if (error) { announce(errText(error)); return }
+  actaForm.value = { date: '', attendees: '', topics: '', decisions: '' }
+  announce('Acta guardada.')
+  await loadCloud()
+}
 
-const cloud = Boolean(supabase)
+const canTreasury = computed(() => ['Tesorero', 'Administrador'].includes(role.value))
+const cashTotals = computed(() => {
+  const income = cash.value.filter(c => c.type === 'Ingreso').reduce((a, c) => a + c.amount, 0)
+  const expense = cash.value.filter(c => c.type === 'Egreso').reduce((a, c) => a + c.amount, 0)
+  return { income, expense, balance: income - expense }
+})
+const money = n => Number(n).toLocaleString('es-AR', { style: 'currency', currency: 'ARS' })
+async function saveCashCloud(amount) {
+  const f = cashForm.value
+  const { error } = await supabase.from('movimientos_caja').insert({ fecha: f.date, tipo: f.type, concepto: f.concept.trim(), monto: amount, responsable_id: session.value.user.id })
+  if (error) { announce(errText(error)); return }
+  cashForm.value = { date: '', type: 'Ingreso', concept: '', amount: '' }
+  announce('Movimiento registrado.')
+  await loadCloud()
+}
+function saveCash() {
+  if (!canTreasury.value) return
+  const f = cashForm.value
+  const amount = Number(String(f.amount).replace(',', '.'))
+  if (!f.date || !f.concept.trim() || !(amount > 0)) { announce('Completá fecha, concepto y un monto mayor que cero.'); return }
+  if (f.type === 'Egreso' && amount > cashTotals.value.balance) { announce('El egreso supera el saldo disponible.'); return }
+  if (supabase) { saveCashCloud(amount); return }
+  cash.value.unshift({ id: Date.now(), date: f.date, type: f.type, concept: f.concept.trim(), amount })
+  cashForm.value = { date: '', type: 'Ingreso', concept: '', amount: '' }
+  announce('Movimiento registrado (modo de prueba).')
+}
 
+function blankRequest() {
+  return { teacher: '', equipment: 'Netbook', asset: '', problem: '', urgency: 'Media' }
+}
+function announce(message) {
+  notice.value = message
+  window.setTimeout(() => { notice.value = '' }, 3500)
+}
+function readStoredArray(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key)
+    if (raw === null) return structuredClone(fallback)
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) throw new Error('Formato inválido')
+    return parsed
+  } catch {
+    loadWarning.value = true
+    announce(`No se pudieron recuperar los datos de ${key}; se cargaron valores de ejemplo.`)
+    return structuredClone(fallback)
+  }
+}
+function loadLocal() {
+  if (supabase) {
+    try { const n = localStorage.getItem('servitec_report_note'); if (n !== null) reportNote.value = n } catch { }
+    return
+  }
+  requests.value = readStoredArray('servitec_requests', demoRequests)
+  parts.value = readStoredArray('servitec_parts', parts.value)
+  actas.value = readStoredArray('servitec_actas', [])
+  cash.value = readStoredArray('servitec_cash', demoCash)
+  try {
+    const note = localStorage.getItem('servitec_report_note')
+    if (note !== null) reportNote.value = note
+  } catch { loadWarning.value = true }
+}
+function refreshData() {
+  if (supabase) { loadCloud(); return }
+  loadState.value = 'loading'
+  window.setTimeout(() => {
+    loadWarning.value = false
+    try {
+      loadLocal()
+      lastUpdate.value = new Date().toLocaleString('es-AR')
+      loadState.value = loadWarning.value ? 'error' : 'ready'
+    } catch {
+      loadState.value = 'error'
+    }
+  }, 350)
+}
+function saveLocal() {
+  if (supabase) return
+  try {
+    localStorage.setItem('servitec_requests', JSON.stringify(requests.value))
+    localStorage.setItem('servitec_parts', JSON.stringify(parts.value))
+    localStorage.setItem('servitec_actas', JSON.stringify(actas.value))
+    localStorage.setItem('servitec_cash', JSON.stringify(cash.value))
+  } catch {
+    announce('No se pudo guardar en este navegador. Revisá el espacio disponible o el modo privado.')
+  }
+}
+watch([requests, parts, actas, cash], saveLocal, { deep: true })
+watch(reportNote, v => { try { localStorage.setItem('servitec_report_note', v) } catch { } })
+watch(page, p => { if (p === 'tablero' || p === 'informe') refreshData() })
+watch(role, () => {
+  editingId.value = null
+  showRequestForm.value = false
+  showPartForm.value = false
+  if (role.value === 'Docente' && !['inicio','pedidos'].includes(page.value)) page.value = 'inicio'
+  if (page.value === 'caja' && !canTreasury.value) page.value = 'inicio'
+  if (page.value === 'admin' && role.value !== 'Administrador') page.value = 'inicio'
+})
+
+const filteredRequests = computed(() => requests.value.filter(r => {
+  const visibleForRole = role.value !== 'Docente' || (supabase || r.teacher === currentTeacher.value)
+  const q = search.value.trim().toLowerCase()
+  const matchesSearch = !q || [r.id, r.teacher, r.equipment, r.asset, r.problem, r.status].some(v => String(v || '').toLowerCase().includes(q))
+  const matchesStatus = filterStatus.value === 'Todos' || r.status === filterStatus.value
+  return visibleForRole && matchesSearch && matchesStatus
+}))
+const currentTeacher = ref('Docente de prueba A')
+const canManageRequests = computed(() => ['Atención y Comunicación', 'Administrador'].includes(role.value))
+const canEditRepair = computed(() => ['Técnico', 'Administrador'].includes(role.value))
+const canRegistro = computed(() => ['Registro y Logística', 'Administrador'].includes(role.value))
+const availableRequests = computed(() => role.value === 'Docente' ? requests.value.filter(r => (supabase || r.teacher === currentTeacher.value)) : requests.value)
+const repairableRequests = computed(() => requests.value.filter(r => !['Cancelado', 'Entregado'].includes(r.status)))
+const stats = computed(() => ({
+  total: availableRequests.value.length,
+  pending: availableRequests.value.filter(r => r.status === 'Pendiente').length,
+  repair: availableRequests.value.filter(r => r.status === 'En reparación').length,
+  ready: availableRequests.value.filter(r => r.status === 'Listo para retirar').length,
+  done: availableRequests.value.filter(r => ['Listo para retirar', 'Entregado'].includes(r.status)).length
+}))
+const partsTotal = computed(() => parts.value.reduce((a, p) => a + Number(p.quantity || 0), 0))
+const statusChoices = computed(() => canManageRequests.value ? ALL_STATES : TECH_STATES)
+
+const monthOptions = computed(() => [...new Set(requests.value.map(r => String(r.date).slice(0, 7)))].sort().reverse())
+const dashRequests = computed(() => requests.value.filter(r => dashMonth.value === 'Todos' || String(r.date).startsWith(dashMonth.value)))
+const dash = computed(() => summarize(dashRequests.value))
+const dashPeriod = computed(() => dashMonth.value === 'Todos' ? 'todos los registros' : dashMonth.value)
+const reportRequests = computed(() => requests.value.filter(r => (!reportFrom.value || r.date >= reportFrom.value) && (!reportTo.value || r.date <= reportTo.value)))
+const report = computed(() => summarize(reportRequests.value))
+const reportPeriod = computed(() => (reportFrom.value || reportTo.value) ? `${reportFrom.value || 'inicio'} al ${reportTo.value || 'hoy'}` : 'todos los registros')
+const canSeeStats = computed(() => role.value !== 'Docente')
+function statusClass(s) { return s === 'Pendiente' ? 'pending' : s === 'En reparación' ? 'repair' : s === 'Cancelado' ? 'cancelled' : 'ready' }
+function printReport() { window.print() }
+
+const cloud = !!supabase
 const session = ref(null)
-const authLoading = ref(Boolean(supabase))
+const authLoading = ref(cloud)
 const authBusy = ref(false)
 const authMode = ref('login')
 const authError = ref('')
 const authInfo = ref('')
-
-const loginForm = ref({
-  nombre: '',
-  email: '',
-  password: ''
-})
-
-const currentTeacher = ref('Usuario')
-const role = ref('Docente')
+const loginForm = ref({ nombre: '', email: '', password: '', rol: 'docente' })
+const authDebug = ref('')
+const connState = ref(cloud ? 'checking' : 'ok')
+const requestedRole = ref('')
+const signupRoles = [
+  { value: 'docente', label: 'Docente' },
+  { value: 'atencion', label: 'Atención y Comunicación' },
+  { value: 'tecnico', label: 'Técnico' },
+  { value: 'registro', label: 'Registro y Logística' },
+  { value: 'tesorero', label: 'Tesorero' }
+]
 const profiles = ref([])
 const profileNames = ref({})
+const adminMsg = ref('')
+const roleLabels = { admin: 'Administrador', docente: 'Docente', atencion: 'Atención y Comunicación', tecnico: 'Técnico', registro: 'Registro y Logística', tesorero: 'Tesorero' }
+const needsLogin = computed(() => cloud && !session.value)
 
-const roleLabels = {
-  admin: 'Administrador',
-  docente: 'Docente',
-  atencion: 'Atención y Comunicación',
-  tecnico: 'Técnico',
-  registro: 'Registro y Logística',
-  tesorero: 'Tesorero'
-}
-
-const roleKeys = {
-  Administrador: 'admin',
-  Docente: 'docente',
-  'Atención y Comunicación': 'atencion',
-  Técnico: 'tecnico',
-  'Registro y Logística': 'registro',
-  Tesorero: 'tesorero'
-}
-
-  
-
-const isAdmin = computed(() => role.value === 'Administrador')
-
-const canManageRequests = computed(() =>
-  ['Administrador', 'Atención y Comunicación'].includes(role.value)
-)
-
-const canEditRepair = computed(() =>
-  ['Administrador', 'Técnico'].includes(role.value)
-)
-
-const canRegistro = computed(() =>
-  ['Administrador', 'Registro y Logística'].includes(role.value)
-)
-
-const canTreasury = computed(() =>
-  ['Administrador', 'Tesorero'].includes(role.value)
-)
-
-const canSeeStats = computed(() => role.value !== 'Docente')
-
-
-
-const page = ref('inicio')
-const notice = ref('')
-let noticeTimer = null
-
-function announce(message) {
-  notice.value = message
-
-  if (noticeTimer) clearTimeout(noticeTimer)
-
-  noticeTimer = setTimeout(() => {
-    notice.value = ''
-    noticeTimer = null
-  }, 4500)
-}
-
-function setAuthMode(mode) {
-  authMode.value = mode
-  authError.value = ''
-  authInfo.value = ''
-}
-
-function goTo(target) {
-  const allowed = {
-    inicio: true,
-    pedidos: true,
-    reparaciones: canEditRepair.value || isAdmin.value,
-    repuestos: canRegistro.value || canEditRepair.value || isAdmin.value,
-    actas: canRegistro.value || isAdmin.value,
-    tablero: canSeeStats.value || isAdmin.value,
-    informe: canSeeStats.value || isAdmin.value,
-    caja: canTreasury.value,
-    admin: isAdmin.value
-  }
-
-  if (!allowed[target]) {
-    announce('No tenés permiso para ingresar a esa sección.')
-    return
-  }
-
-  page.value = target
-}
-
-
-
-const requests = ref([
-  {
-    id: 1001,
-    teacher: 'Docente de prueba A',
-    equipment: 'Netbook',
-    asset: 'NET-001',
-    problem: 'No enciende',
-    urgency: 'Alta',
-    date: '2026-10-29',
-    status: 'Pendiente',
-    diagnosis: '',
-    work: '',
-    parts: ''
-  },
-  {
-    id: 1002,
-    teacher: 'Docente de prueba B',
-    equipment: 'Notebook',
-    asset: 'NOTE-002',
-    problem: 'La batería no carga',
-    urgency: 'Media',
-    date: '2026-10-28',
-    status: 'En reparación',
-    diagnosis: 'Batería agotada',
-    work: 'Revisión inicial',
-    parts: 'Ninguno'
-  },
-  {
-    id: 1003,
-    teacher: 'Docente de prueba A',
-    equipment: 'Netbook',
-    asset: 'NET-003',
-    problem: 'Teclado con fallas',
-    urgency: 'Baja',
-    date: '2026-10-24',
-    status: 'Listo para retirar',
-    diagnosis: 'Tecla dañada',
-    work: 'Limpieza y prueba',
-    parts: 'Teclado'
-  }
-])
-
-const parts = ref([
-  {
-    id: 1,
-    name: 'Cargador universal',
-    quantity: 3,
-    movement: 'Disponible'
-  },
-  {
-    id: 2,
-    name: 'Teclado compatible',
-    quantity: 1,
-    movement: 'Disponible'
-  }
-])
-
-const actas = ref([])
-
-const movements = ref([])
-
-const cash = ref([
-  {
-    id: 1,
-    date: '2026-10-25',
-    type: 'Ingreso',
-    concept: 'Aporte inicial',
-    amount: 5000
-  },
-  {
-    id: 2,
-    date: '2026-10-25',
-    type: 'Egreso',
-    concept: 'Compra de cargadores',
-    amount: 1800
-  }
-])
-
-
-
-function blankRequest() {
-  return {
-    equipment: 'Netbook',
-    asset: '',
-    problem: '',
-    urgency: 'Media'
+async function checkConnection() {
+  if (!supabase) return
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 8000)
+  try {
+    const res = await fetch(supabaseUrl + '/auth/v1/health', { headers: { apikey: supabaseKey }, signal: ctrl.signal })
+    connState.value = res.ok ? 'ok' : 'error'
+  } catch {
+    connState.value = 'error'
+  } finally {
+    clearTimeout(timer)
   }
 }
-
-const showRequestForm = ref(false)
-const showPartForm = ref(false)
-const showMoveForm = ref(false)
-const showActaForm = ref(false)
-const showCashForm = ref(false)
-
-const editingId = ref(null)
-
-const form = ref(blankRequest())
-
-const partForm = ref({
-  name: '',
-  quantity: 1
-})
-
-const repairForm = ref({
-  diagnosis: '',
-  work: '',
-  parts: '',
-  status: 'En reparación'
-})
-
-const moveForm = ref({
-  partId: '',
-  type: 'Ingreso',
-  quantity: 1,
-  note: ''
-})
-
-const actaForm = ref({
-  date: '',
-  attendees: '',
-  topics: '',
-  decisions: ''
-})
-
-const cashForm = ref({
-  date: new Date().toISOString().slice(0, 10),
-  type: 'Ingreso',
-  concept: '',
-  amount: ''
-})
-
-
-
-const search = ref('')
-const filterStatus = ref('Todos')
-
-const filteredRequests = computed(() => {
-  let result = [...requests.value]
-
-  if (filterStatus.value !== 'Todos') {
-    result = result.filter(item =>
-      item.status === filterStatus.value
-    )
-  }
-
-  const term = search.value.trim().toLowerCase()
-
-  if (term) {
-    result = result.filter(item =>
-      [
-        item.teacher,
-        item.equipment,
-        item.asset,
-        item.problem,
-        item.status
-      ].some(value =>
-        String(value || '').toLowerCase().includes(term)
-      )
-    )
-  }
-
-  if (role.value === 'Docente' && !cloud) {
-    result = result.filter(item =>
-      item.teacher === currentTeacher.value
-    )
-  }
-
-  return result
-})
-
-
-  
-
-const stats = computed(() => ({
-  total: requests.value.length,
-  pending: requests.value.filter(
-    item => item.status === 'Pendiente'
-  ).length,
-  repair: requests.value.filter(
-    item => item.status === 'En reparación'
-  ).length,
-  ready: requests.value.filter(
-    item => item.status === 'Listo para retirar'
-  ).length
-}))
-
-const partsTotal = computed(() =>
-  parts.value.reduce(
-    (total, item) => total + Number(item.quantity || 0),
-    0
-  )
-)
-
-const cashTotals = computed(() => {
-  const income = cash.value
-    .filter(item => item.type === 'Ingreso')
-    .reduce((total, item) => total + Number(item.amount || 0), 0)
-
-  const expense = cash.value
-    .filter(item => item.type === 'Egreso')
-    .reduce((total, item) => total + Number(item.amount || 0), 0)
-
-  return {
-    income,
-    expense,
-    balance: income - expense
-  }
-})
-
-const greetingName = computed(() => {
-  const name = currentTeacher.value || 'Usuario'
-  return name.trim().split(/\s+/)[0]
-})
-
-
-
-function money(value) {
-  return Number(value || 0).toLocaleString('es-AR', {
-    style: 'currency',
-    currency: 'ARS',
-    maximumFractionDigits: 2
-  })
+function withTimeout(promise, ms = 15000) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))])
 }
-
-function statusClass(status) {
-  if (status === 'Pendiente') return 'pending'
-  if (status === 'En reparación') return 'repair'
-  if (status === 'Cancelado') return 'cancelled'
-  return 'ready'
-}
-
-function nameOf(id) {
-  if (!id) return '—'
-  if (session.value?.user?.id === id) return 'Vos'
-  return profileNames.value[id] || '—'
-}
-
-function validatePassword(password) {
-  return String(password || '').length >= 6
-}
-
 function authMessage(error) {
-  const message = String(error?.message || error || '').toLowerCase()
-
-  if (message.includes('invalid login')) {
-    return 'Correo o contraseña incorrectos.'
-  }
-
-  if (message.includes('email not confirmed')) {
-    return 'Tenés que confirmar tu correo electrónico.'
-  }
-
-  if (message.includes('already registered')) {
-    return 'Ese correo ya tiene una cuenta. Iniciá sesión.'
-  }
-
-  if (message.includes('password')) {
-    return 'La contraseña debe tener al menos 6 caracteres.'
-  }
-
-  if (message.includes('failed to fetch') ||
-      message.includes('network')) {
-    return 'No se pudo conectar. Revisá internet.'
-  }
-
-  return error?.message || 'No se pudo completar la operación.'
+  const m = String((error && error.message) || error || '').toLowerCase()
+  if (m.includes('invalid login')) return 'Correo o contraseña incorrectos.'
+  if (m.includes('email not confirmed')) return 'Tu correo todavía no está confirmado. Revisá tu bandeja de entrada y el spam.'
+  if (m.includes('already registered') || m.includes('already been registered')) return 'Ese correo ya tiene una cuenta. Probá iniciar sesión.'
+  if (m.includes('rate limit') || m.includes('too many')) return 'Hiciste demasiados intentos. Esperá unos minutos y probá de nuevo.'
+  if (m.includes('signups not allowed') || m.includes('signup is disabled')) return 'El registro de cuentas está desactivado en Supabase.'
+  if (m.includes('password')) return 'La contraseña no es válida. Usá al menos 6 caracteres, con letras y números.'
+  if (m.includes('failed to fetch') || m.includes('network') || m.includes('timeout')) return 'No se pudo conectar con Supabase. Revisá tu conexión e intentá de nuevo.'
+  return 'No se pudo completar la operación: ' + ((error && error.message) || 'error desconocido')
 }
-
-
-  
+function validEmail(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) }
+function validatePassword(p) { return p.length >= 6 && /[A-Za-z]/.test(p) && /\d/.test(p) }
+function setAuthMode(m) { authMode.value = m; authError.value = ''; authInfo.value = ''; authDebug.value = '' }
 
 async function submitAuth() {
   authError.value = ''
   authInfo.value = ''
-
-  const email = loginForm.value.email.trim().toLowerCase()
-  const password = loginForm.value.password
-
-  if (!email || !password) {
-    authError.value = 'Ingresá tu correo y contraseña.'
-    return
-  }
-
+  authDebug.value = ''
+  const f = loginForm.value
+  const email = f.email.trim().toLowerCase()
+  if (!email) { authError.value = 'Escribí tu correo.'; return }
+  if (!validEmail(email)) { authError.value = 'Escribí un correo válido, por ejemplo nombre@gmail.com o nombre@hotmail.com.'; return }
+  if (!f.password) { authError.value = 'Escribí tu contraseña.'; return }
   if (authMode.value === 'register') {
-    const nombre = loginForm.value.nombre.trim()
-
-    if (nombre.length < 2) {
-      authError.value = 'Ingresá tu nombre completo.'
-      return
-    }
-
-    if (!validatePassword(password)) {
-      authError.value = 'La contraseña debe tener al menos 6 caracteres.'
-      return
-    }
+    if (f.nombre.trim().length < 2) { authError.value = 'Escribí tu nombre.'; return }
+    if (!validatePassword(f.password)) { authError.value = 'La contraseña debe tener al menos 6 caracteres, con al menos una letra y un número.'; return }
   }
-
-  if (!cloud) {
-    authError.value = 'La conexión con Supabase no está configurada.'
-    return
-  }
-
   authBusy.value = true
-
   try {
     if (authMode.value === 'register') {
-      const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          data: {
-            nombre: loginForm.value.nombre.trim()
-          }
-        }
-      })
-
+      const rolSolicitado = signupRoles.some(r => r.value === f.rol) ? f.rol : 'docente'
+      const { data, error } = await withTimeout(supabase.auth.signUp({ email, password: f.password, options: { data: { nombre: f.nombre.trim(), rol_solicitado: rolSolicitado } } }))
       if (error) throw error
-
-      if (data.session) {
-        session.value = data.session
-        await loadProfile(data.user)
-        authInfo.value = '¡Tu cuenta fue creada correctamente!'
-      } else {
-        authInfo.value =
-          '¡Registro realizado! Revisá tu correo para confirmar la cuenta.'
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        authError.value = 'Ese correo ya tiene una cuenta. Probá iniciar sesión.'
+      } else if (!data.session) {
+        authInfo.value = 'Registro exitoso. Te enviamos un correo para verificar tu cuenta. Confirmala y después iniciá sesión.'
         authMode.value = 'login'
+        f.password = ''
+      } else {
+        session.value = data.session
+        f.password = ''
+        announce('✔ Registro exitoso. ¡Bienvenido a SERVITEC!')
+        await loadProfile()
       }
-
-      loginForm.value.password = ''
     } else {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password
-      })
-
+      const { data, error } = await withTimeout(supabase.auth.signInWithPassword({ email, password: f.password }))
       if (error) throw error
-
       session.value = data.session
-
-      if (data.user) {
-        await loadProfile(data.user)
-      }
-
-      authInfo.value = '¡Bienvenido/a a SERVITEC!'
-      loginForm.value.password = ''
+      f.password = ''
+      await loadProfile()
     }
-  } catch (error) {
-    console.error('Error de autenticación:', error)
-    authError.value = authMessage(error)
+  } catch (e) {
+    console.error('Autenticación:', e)
+    authError.value = authMessage(e)
+    authDebug.value = [e && e.status, e && e.code, e && e.message].filter(Boolean).join(' · ')
   } finally {
     authBusy.value = false
-    authLoading.value = false
   }
 }
-
-
-// CARGAR PERFIL DEL USUARIO
-
-
-async function loadProfile(user) {
-  if (!user || !cloud) return
-
-  try {
-    const { data, error } = await supabase
-      .from('perfiles')
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle()
-
-    if (error) throw error
-
-    if (!data) {
-      currentTeacher.value =
-        user.user_metadata?.nombre ||
-        user.email?.split('@')[0] ||
-        'Usuario'
-
-      role.value = 'Docente'
-      announce('Tu perfil todavía no está creado. Contactá al administrador.')
-      return
-    }
-
-    const nombre =
-      data.nombre ||
-      user.user_metadata?.nombre ||
-      user.email?.split('@')[0] ||
-      'Usuario'
-
-    currentTeacher.value = nombre
-
-    const roleKey = String(data.rol || 'docente').toLowerCase()
-    role.value = roleLabels[roleKey] || 'Docente'
-
-    await loadCloud()
-  } catch (error) {
-    console.error('Error al cargar el perfil:', error)
-    authError.value = 'No se pudo cargar tu perfil.'
-  }
+async function rejectAccess(message) {
+  authError.value = message
+  authInfo.value = ''
+  try { await supabase.auth.signOut() } catch { }
+  session.value = null
+  role.value = 'Docente'
+  page.value = 'inicio'
+  requests.value = []
+  parts.value = []
+  actas.value = []
+  cash.value = []
+  movements.value = []
 }
-
-
-// CERRAR SECCIÓN 
-
+async function loadProfile() {
+  if (!supabase || !session.value) return
+  const uid = session.value.user.id
+  let res = await supabase.from('perfiles').select('rol, nombre, rol_solicitado').eq('id', uid).maybeSingle()
+  if (res.error) res = await supabase.from('perfiles').select('rol, nombre').eq('id', uid).maybeSingle()
+  const { data, error } = res
+  if (error) {
+    console.error('Perfil:', error)
+    const permiso = error.code === '42501' || /permission|policy|row-level/i.test(error.message || '')
+    await rejectAccess(permiso
+      ? 'Ingresaste bien, pero tu cuenta no tiene permiso para leer su perfil. Hay que revisar las políticas (RLS) de Supabase.'
+      : 'Ingresaste bien, pero no se pudo leer tu perfil: ' + (error.message || 'error desconocido'))
+    return
+  }
+  if (!data) { await rejectAccess('Tu cuenta no tiene un perfil válido. Pedile al administrador que lo revise.'); return }
+  if (!roleLabels[data.rol]) { await rejectAccess('Tu perfil tiene un rol que no es válido. Pedile al administrador que lo revise.'); return }
+  role.value = roleLabels[data.rol]
+  currentTeacher.value = data.nombre
+  requestedRole.value = data.rol_solicitado && data.rol_solicitado !== data.rol ? (roleLabels[data.rol_solicitado] || '') : ''
+  await loadCloud()
+}
 async function signOut() {
-  try {
-    if (cloud) {
-      const { error } = await supabase.auth.signOut()
-      if (error) throw error
-    }
-
-    session.value = null
-    currentTeacher.value = 'Usuario'
-    role.value = 'Docente'
-    page.value = 'inicio'
-
-    requests.value = []
-    profiles.value = []
-    profileNames.value = {}
-
-    authMode.value = 'login'
-    authError.value = ''
-    authInfo.value = ''
-
-    announce('Sesión cerrada correctamente.')
-  } catch (error) {
-    console.error('Error al cerrar sesión:', error)
-    announce('No se pudo cerrar la sesión.')
-  }
+  await supabase.auth.signOut()
+  role.value = 'Docente'
+  page.value = 'inicio'
+  requests.value = []
+  parts.value = []
+  actas.value = []
+  cash.value = []
+  movements.value = []
 }
-
-
-// CARGAR USUARIOS PARA ADMINISTRACIÓN
-
-
 async function loadProfiles() {
-  if (!cloud || !isAdmin.value) return
-
-  try {
-    const { data, error } = await supabase
-      .from('perfiles')
-      .select('*')
-      .order('nombre')
-
-    if (error) throw error
-
-    profiles.value = data || []
-
-    const names = {}
-
-    profiles.value.forEach(profile => {
-      names[profile.id] = profile.nombre || profile.email || 'Usuario'
-    })
-
-    profileNames.value = names
-  } catch (error) {
-    console.error('Error al cargar usuarios:', error)
-    announce('No se pudieron cargar los usuarios.')
-  }
+  if (!supabase || role.value !== 'Administrador') return
+  adminMsg.value = 'Cargando usuarios…'
+  let res = await supabase.from('perfiles').select('id, nombre, rol, rol_solicitado, created_at').order('nombre')
+  if (res.error) res = await supabase.from('perfiles').select('id, nombre, rol, created_at').order('nombre')
+  const { data, error } = res
+  if (error) { adminMsg.value = 'No se pudieron cargar los usuarios.'; return }
+  profiles.value = data
+  adminMsg.value = data.length ? '' : 'Todavía no hay usuarios.'
 }
-
-
-  
-
-async function changeRole(profile, newRole) {
-  if (!cloud || !isAdmin.value) return
-
-  if (!profile?.id) return
-
-  if (profile.id === session.value?.user?.id) {
-    announce('No podés cambiar tu propio rol.')
-    return
-  }
-
-  const roleKey = roleKeys[newRole] || newRole
-
-  try {
-    const { error } = await supabase
-      .from('perfiles')
-      .update({ rol: roleKey })
-      .eq('id', profile.id)
-
-    if (error) throw error
-
-    announce('Rol actualizado correctamente.')
-    await loadProfiles()
-  } catch (error) {
-    console.error('Error al cambiar el rol:', error)
-    announce('No se pudo actualizar el rol.')
-  }
+async function approveRole(p) {
+  if (p.rol_solicitado) await changeRole(p, p.rol_solicitado)
 }
-
-
-
-function normalizeRequest(item) {
-  return {
-    ...item,
-    id: item.id,
-    teacher:
-      item.teacher ||
-      item.docente ||
-      item.nombre_docente ||
-      'Docente',
-    equipment:
-      item.equipment ||
-      item.equipo ||
-      'Equipo',
-    asset:
-      item.asset ||
-      item.codigo_equipo ||
-      item.inventario ||
-      item.numero_inventario ||
-      '',
-    problem:
-      item.problem ||
-      item.falla ||
-      item.problema ||
-      '',
-    urgency:
-      item.urgency ||
-      item.urgencia ||
-      'Media',
-    date:
-      item.date ||
-      item.fecha ||
-      item.created_at ||
-      '',
-    status:
-      item.status ||
-      item.estado ||
-      'Pendiente',
-    diagnosis:
-      item.diagnosis ||
-      item.diagnostico ||
-      '',
-    work:
-      item.work ||
-      item.trabajo_realizado ||
-      '',
-    parts:
-      item.parts ||
-      item.repuestos_usados ||
-      item.repuestos_utilizados ||
-      ''
-  }
+async function changeRole(p, newRole) {
+  if (!supabase || role.value !== 'Administrador' || p.id === session.value.user.id) return
+  if (!Object.keys(roleLabels).includes(newRole)) return
+  const { error } = await supabase.from('perfiles').update({ rol: newRole }).eq('id', p.id)
+  if (error) { announce('No se pudo cambiar el rol.'); await loadProfiles(); return }
+  p.rol = newRole
+  announce('Rol actualizado.')
 }
-      
-
-function normalizePart(item) {
-  return {
-    ...item,
-    id: item.id,
-    name: item.name || item.nombre || 'Repuesto',
-    quantity: Number(item.quantity ?? item.cantidad ?? 0),
-    movement: item.movement || item.estado || 'Disponible'
-  }
+function nameOf(id) {
+  if (!id) return '—'
+  if (session.value && id === session.value.user.id) return 'Vos'
+  return profileNames.value[id] || '—'
 }
-
-function normalizeCash(item) {
-  return {
-    ...item,
-    id: item.id,
-    date: item.date || item.fecha || '',
-    type: item.type || item.tipo || 'Ingreso',
-    concept: item.concept || item.concepto || '',
-    amount: Number(item.amount ?? item.monto ?? 0)
-  }
-}
-
-
-
-async function loadCloud() {
-  if (!cloud || !session.value?.user) return
-
-  try {
-    const { data: pedidosData, error: pedidosError } =
-      await supabase
-        .from('pedidos')
-        .select('*')
-
-    if (pedidosError) throw pedidosError
-
-    requests.value = (pedidosData || []).map(normalizeRequest)
-
-    const { data: repuestosData, error: repuestosError } =
-      await supabase
-        .from('repuestos')
-        .select('*')
-
-    if (!repuestosError) {
-      parts.value = (repuestosData || []).map(normalizePart)
-    }
-
-    if (canRegistro.value || isAdmin.value) {
-      const { data: actasData, error: actasError } =
-        await supabase
-          .from('actas')
-          .select('*')
-
-      if (!actasError) {
-        actas.value = actasData || []
-      }
-    }
-
-    if (canEditRepair.value || canRegistro.value || isAdmin.value) {
-      const { data: movementsData, error: movementsError } =
-        await supabase
-          .from('movimientos_repuestos')
-          .select('*')
-
-      if (!movementsError) {
-        movements.value = movementsData || []
-      }
-    }
-
-    if (canTreasury.value) {
-      const { data: cashData, error: cashError } =
-        await supabase
-          .from('movimientos_caja')
-          .select('*')
-
-      if (!cashError) {
-        cash.value = (cashData || []).map(normalizeCash)
-      }
-    }
-
-    if (isAdmin.value) {
-      await loadProfiles()
-    }
-  } catch (error) {
-    console.error('Error al cargar datos:', error)
-    announce('No se pudieron actualizar todos los datos.')
-  }
-}
-
-
-
-function loadLocal() {
-  try {
-    const saved = localStorage.getItem('servitec-data')
-
-    if (!saved) return
-
-    const data = JSON.parse(saved)
-
-    if (Array.isArray(data.requests)) {
-      requests.value = data.requests
-    }
-
-    if (Array.isArray(data.parts)) {
-      parts.value = data.parts
-    }
-
-    if (Array.isArray(data.actas)) {
-      actas.value = data.actas
-    }
-
-    if (Array.isArray(data.movements)) {
-      movements.value = data.movements
-    }
-
-    if (Array.isArray(data.cash)) {
-      cash.value = data.cash
-    }
-  } catch (error) {
-    console.error('Error al recuperar datos locales:', error)
-  }
-}
-
-function saveLocal() {
-  if (cloud) return
-
-  try {
-    localStorage.setItem(
-      'servitec-data',
-      JSON.stringify({
-        requests: requests.value,
-        parts: parts.value,
-        actas: actas.value,
-        movements: movements.value,
-        cash: cash.value
-      })
-    )
-  } catch (error) {
-    console.error('Error al guardar datos locales:', error)
-  }
-}
-
-async function refreshData() {
-  if (cloud) {
-    await loadCloud()
-  } else {
-    loadLocal()
-    announce('Datos actualizados.')
-  }
-}
-
-
-
-let authSubscription = null
-
 onMounted(async () => {
-  if (!cloud) {
-    loadLocal()
-    authLoading.value = false
-    return
-  }
-
+  if (!supabase) return
+  checkConnection()
+  supabase.auth.onAuthStateChange((_event, sess) => {
+    session.value = sess
+    if (sess) setTimeout(loadProfile, 0)
+  })
   try {
-    const { data, error } = await supabase.auth.getSession()
-
-    if (error) throw error
-
-    session.value = data.session
-
-    if (session.value?.user) {
-      await loadProfile(session.value.user)
-    }
-  } catch (error) {
-    console.error('Error al recuperar sesión:', error)
-    authError.value = 'No se pudo recuperar la sesión.'
+    const { data } = await withTimeout(supabase.auth.getSession())
+    if (data.session) { session.value = data.session; loadProfile() }
+  } catch (e) {
+    console.error('Sesión:', e)
+    authError.value = authMessage(e)
   } finally {
     authLoading.value = false
   }
+})
+watch(page, p => { if (p === 'admin') loadProfiles() })
 
-  const { data: listener } = supabase.auth.onAuthStateChange(
-    (_event, newSession) => {
-      session.value = newSession
-
-      if (!newSession) {
-        currentTeacher.value = 'Usuario'
-        role.value = 'Docente'
-        requests.value = []
-      } else {
-        setTimeout(() => {
-          loadProfile(newSession.user)
-        }, 0)
-      }
-    }
-  )
-
-  authSubscription = listener.subscription
+onMounted(() => {
+  loadLocal()
+  lastUpdate.value = new Date().toLocaleString('es-AR')
 })
 
-
-
-onUnmounted(() => {
-  if (authSubscription) {
-    authSubscription.unsubscribe()
-  }
-
-  if (noticeTimer) {
-    clearTimeout(noticeTimer)
-  }
-})
-
-
-watch(
-  [requests, parts, actas, movements, cash],
-  () => {
-    saveLocal()
-  },
-  { deep: true }
-)
-
-
-
-
-
-
-function openRequestForm() {
-  editingId.value = null
+function openNewRequest() {
+  if (role.value !== 'Docente' && !canManageRequests.value) return
   form.value = blankRequest()
+  if (role.value === 'Docente') form.value.teacher = currentTeacher.value
+  editingId.value = null
   showRequestForm.value = true
 }
-
-function closeRequestForm() {
-  showRequestForm.value = false
-  editingId.value = null
-  form.value = blankRequest()
-}
-
-
-
 function editRequest(item) {
-  if (!canManageRequests.value && !isAdmin.value) {
-    announce('No tenés permiso para editar pedidos.')
-    return
-  }
-
+  if (!(canManageRequests.value || (role.value === 'Docente' && (supabase || item.teacher === currentTeacher.value)))) return
+  if (['Cancelado', 'Entregado'].includes(item.status)) { announce('No se pueden modificar pedidos finalizados.'); return }
+  form.value = { teacher: item.teacher, equipment: item.equipment, asset: item.asset, problem: item.problem, urgency: item.urgency }
   editingId.value = item.id
-
-  form.value = {
-    equipment: item.equipment || 'Netbook',
-    asset: item.asset || '',
-    problem: item.problem || '',
-    urgency: item.urgency || 'Media'
-  }
-
   showRequestForm.value = true
 }
-
-
-async function saveRequest() {
-  const equipment = form.value.equipment.trim()
-  const asset = form.value.asset.trim()
-  const problem = form.value.problem.trim()
-
-  if (!equipment || !problem) {
-    announce('Completá el equipo y el problema.')
+function submitRequest() {
+  if (role.value !== 'Docente' && !canManageRequests.value) return
+  if (role.value === 'Docente') form.value.teacher = currentTeacher.value
+  if (editingId.value && !requests.value.some(r => r.id === editingId.value && !['Cancelado', 'Entregado'].includes(r.status) && (canManageRequests.value || (supabase || r.teacher === currentTeacher.value)))) { announce('No podés modificar este pedido.'); return }
+  if (!form.value.teacher.trim() || !form.value.asset.trim() || !form.value.problem.trim()) {
+    announce('Completá docente, código del equipo y descripción de la falla.')
     return
   }
-
-  if (!['Alta', 'Media', 'Baja'].includes(form.value.urgency)) {
-    announce('Seleccioná una urgencia válida.')
-    return
+  if (supabase) { submitRequestCloud(); return }
+  if (editingId.value) {
+    const item = requests.value.find(r => r.id === editingId.value)
+    if (item) Object.assign(item, form.value)
+    announce('Pedido modificado (modo de prueba).')
+  } else {
+    requests.value.unshift({ id: Date.now(), ...form.value, date: new Date().toISOString().slice(0, 10), status: 'Pendiente', diagnosis: '', work: '', parts: '' })
+    announce('Pedido registrado (modo de prueba).')
   }
-
-  const today = new Date().toISOString().slice(0, 10)
-
-  const requestData = {
-    equipment,
-    asset,
-    problem,
-    urgency: form.value.urgency,
-    date: today,
-    status: 'Pendiente',
-    teacher: currentTeacher.value,
-    diagnosis: '',
-    work: '',
-    parts: ''
-  }
-
-  try {
-    if (cloud) {
-      const userId = session.value?.user?.id
-
-      if (!userId) {
-        announce('Tu sesión venció. Volvé a iniciar sesión.')
-        return
-      }
-
-      if (editingId.value) {
-        if (!canManageRequests.value && !isAdmin.value) {
-          announce('No tenés permiso para editar pedidos.')
-          return
-        }
-
-        const { error } = await supabase
-          .from('pedidos')
-          .update({
-            equipo: equipment,
-            inventario: asset,
-            problema: problem,
-            urgencia: form.value.urgency
-          })
-          .eq('id', editingId.value)
-
-        if (error) throw error
-
-        announce('Pedido actualizado correctamente.')
-      } else {
-        const { error } = await supabase
-          .from('pedidos')
-          .insert({
-            docente_id: userId,
-            docente: currentTeacher.value,
-            equipo: equipment,
-            inventario: asset,
-            problema: problem,
-            urgencia: form.value.urgency,
-            fecha: today,
-            estado: 'Pendiente'
-          })
-
-        if (error) throw error
-
-        announce('¡Tu pedido fue registrado correctamente!')
-      }
-
-      await loadCloud()
-    } else {
-      if (editingId.value) {
-        const index = requests.value.findIndex(
-          item => item.id === editingId.value
-        )
-
-        if (index !== -1) {
-          requests.value[index] = {
-            ...requests.value[index],
-            ...requestData
-          }
-        }
-
-        announce('Pedido actualizado.')
-      } else {
-        requests.value.unshift({
-          id: Date.now(),
-          ...requestData
-        })
-
-        announce('¡Pedido registrado correctamente!')
-      }
-    }
-
-    closeRequestForm()
-  } catch (error) {
-    console.error('Error al guardar pedido:', error)
-    announce('No se pudo guardar el pedido. Revisá los datos y permisos.')
-  }
+  showRequestForm.value = false
 }
-
-
-
-async function cancelRequest(item) {
-  if (!item?.id) return
-
-  if (!canManageRequests.value && !isAdmin.value) {
-    announce('No tenés permiso para cancelar pedidos.')
-    return
-  }
-
-  if (item.status === 'Cancelado') {
-    announce('Este pedido ya está cancelado.')
-    return
-  }
-
-  const confirmed = window.confirm(
-    '¿Estás seguro de que querés cancelar este pedido?'
-  )
-
-  if (!confirmed) return
-
-  try {
-    if (cloud) {
-      const { error } = await supabase
-        .from('pedidos')
-        .update({ estado: 'Cancelado' })
-        .eq('id', item.id)
-
-      if (error) throw error
-
-      await loadCloud()
-    } else {
-      const index = requests.value.findIndex(
-        request => request.id === item.id
-      )
-
-      if (index !== -1) {
-        requests.value[index].status = 'Cancelado'
-      }
-    }
-
-    announce('Pedido cancelado correctamente.')
-  } catch (error) {
-    console.error('Error al cancelar pedido:', error)
-    announce('No se pudo cancelar el pedido.')
-  }
+function cancelRequest(item) {
+  if (!canManageRequests.value || ['Cancelado', 'Entregado'].includes(item.status)) return
+  if (!confirm(`¿Cancelar el pedido #${item.id}? Se conservará en el historial.`)) return
+  if (supabase) { cancelRequestCloud(item); return }
+  item.status = 'Cancelado'
+  announce('Pedido cancelado; se conservó en el historial.')
 }
-
-
-async function changeStatus(item, newStatus) {
-  if (!item?.id) return
-
-  const allowedStatuses = [
-    'Pendiente',
-    'En reparación',
-    'Listo para retirar',
-    'Cancelado'
-  ]
-
-  if (!allowedStatuses.includes(newStatus)) {
-    announce('El estado seleccionado no es válido.')
-    return
-  }
-
-  if (
-    newStatus !== 'Pendiente' &&
-    !canEditRepair.value &&
-    !isAdmin.value
-  ) {
-    announce('No tenés permiso para modificar este estado.')
-    return
-  }
-
-  if (
-    newStatus === 'Pendiente' &&
-    !canManageRequests.value &&
-    !isAdmin.value
-  ) {
-    announce('No tenés permiso para modificar este estado.')
-    return
-  }
-
-  try {
-    if (cloud) {
-      const { error } = await supabase
-        .from('pedidos')
-        .update({ estado: newStatus })
-        .eq('id', item.id)
-
-      if (error) throw error
-
-      await loadCloud()
-    } else {
-      const index = requests.value.findIndex(
-        request => request.id === item.id
-      )
-
-      if (index !== -1) {
-        requests.value[index].status = newStatus
-      }
-    }
-
-    announce('Estado actualizado correctamente.')
-  } catch (error) {
-    console.error('Error al cambiar estado:', error)
-    announce('No se pudo actualizar el estado.')
-  }
+function saveRepair(item) {
+  if (!canEditRepair.value || !item || ['Cancelado', 'Entregado'].includes(item.status)) { announce('No se puede guardar esta ficha.'); return }
+  if (!repairForm.value.diagnosis.trim() || !repairForm.value.work.trim()) { announce('Completá diagnóstico y trabajo realizado.'); return }
+  if (supabase) { saveRepairCloud(item); return }
+  Object.assign(item, repairForm.value)
+  editingId.value = null
+  announce('Ficha de reparación guardada (modo de prueba).')
 }
-
-
-function openRepair(item) {
-  if (!canEditRepair.value && !isAdmin.value) {
-    announce('No tenés permiso para editar reparaciones.')
-    return
-  }
-
+function startRepair(item) {
+  if (!canEditRepair.value || ['Cancelado', 'Entregado'].includes(item.status)) return
+  repairForm.value = { diagnosis: item.diagnosis || '', work: item.work || '', parts: item.parts || '', status: item.status === 'Pendiente' ? 'En reparación' : item.status }
   editingId.value = item.id
-
-  repairForm.value = {
-    diagnosis: item.diagnosis || '',
-    work: item.work || '',
-    parts: item.parts || '',
-    status: item.status || 'En reparación'
-  }
-
-  showMoveForm.value = false
-  showPartForm.value = false
-
-  // La ficha utiliza el mismo identificador del pedido.
   page.value = 'reparaciones'
 }
-
-
-
-  
-
-async function saveRepair() {
-  if (!canEditRepair.value && !isAdmin.value) {
-    announce('No tenés permiso para guardar reparaciones.')
+function savePart() {
+  if (!canRegistro.value) return
+  if (!partForm.value.name.trim() || !Number.isInteger(Number(partForm.value.quantity)) || Number(partForm.value.quantity) < 0) {
+    announce('Ingresá un nombre y una cantidad válida (cero o mayor).')
     return
   }
-
-  const item = requests.value.find(
-    request => request.id === editingId.value
-  )
-
-  if (!item) {
-    announce('No se encontró el pedido seleccionado.')
-    return
-  }
-
-  const diagnosis = repairForm.value.diagnosis.trim()
-  const work = repairForm.value.work.trim()
-  const usedParts = repairForm.value.parts.trim()
-  const status = repairForm.value.status
-
-  if (!diagnosis || !work) {
-    announce('Completá el diagnóstico y el trabajo realizado.')
-    return
-  }
-
-  if (![
-    'Pendiente',
-    'En reparación',
-    'Listo para retirar'
-  ].includes(status)) {
-    announce('Seleccioná un estado válido.')
-    return
-  }
-
-  try {
-    if (cloud) {
-      const userId = session.value?.user?.id
-
-      // Buscar si ya existe una ficha para este pedido.
-      const { data: existingFicha, error: searchError } =
-        await supabase
-          .from('fichas_reparacion')
-          .select('id')
-          .eq('pedido_id', item.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle()
-
-      if (searchError) throw searchError
-
-      const fichaData = {
-        pedido_id: item.id,
-        tecnico_id: userId,
-        diagnostico: diagnosis,
-        trabajo_realizado: work,
-        repuestos_usados: usedParts
-      }
-
-      // Actualizar la ficha existente o crear una nueva.
-      if (existingFicha) {
-        const { error: fichaError } = await supabase
-          .from('fichas_reparacion')
-          .update(fichaData)
-          .eq('id', existingFicha.id)
-
-        if (fichaError) throw fichaError
-      } else {
-        const { error: fichaError } = await supabase
-          .from('fichas_reparacion')
-          .insert(fichaData)
-
-        if (fichaError) throw fichaError
-      }
-
-      // Actualizar el estado del pedido.
-      const { error: pedidoError } = await supabase
-        .from('pedidos')
-        .update({ estado: status })
-        .eq('id', item.id)
-
-      if (pedidoError) throw pedidoError
-
-      await loadCloud()
-
-      // Mantener los datos visibles en la aplicación.
-      const index = requests.value.findIndex(
-        request => request.id === item.id
-      )
-
-      if (index !== -1) {
-        requests.value[index] = {
-          ...requests.value[index],
-          diagnosis,
-          work,
-          parts: usedParts,
-          status
-        }
-      }
-    } else {
-      const index = requests.value.findIndex(
-        request => request.id === item.id
-      )
-
-      if (index !== -1) {
-        requests.value[index] = {
-          ...requests.value[index],
-          diagnosis,
-          work,
-          parts: usedParts,
-          status
-        }
-      }
-    }
-
-    announce('Ficha de reparación guardada correctamente.')
-    page.value = 'pedidos'
-    editingId.value = null
-
-  } catch (error) {
-    console.error('Error al guardar reparación:', error)
-    announce('No se pudo guardar la ficha de reparación.')
-  }
-}
-  
-const selectedRequest = computed(() =>
-  requests.value.find(item => item.id === editingId.value) || null
-)
-
-
-  
-
-function openPartForm() {
-  if (!canRegistro.value && !canEditRepair.value && !isAdmin.value) {
-    announce('No tenés permiso para administrar repuestos.')
-    return
-  }
-
-  partForm.value = {
-    name: '',
-    quantity: 1
-  }
-
-  showPartForm.value = true
-}
-
-function closePartForm() {
+  if (supabase) { savePartCloud(); return }
+  if (parts.value.some(p => p.name.toLowerCase() === partForm.value.name.trim().toLowerCase())) { announce('Ya existe un repuesto con ese nombre.'); return }
+  parts.value.push({ id: Date.now(), name: partForm.value.name.trim(), quantity: Number(partForm.value.quantity), movement: 'Disponible' })
+  partForm.value = { name: '', quantity: 1 }
   showPartForm.value = false
-
-  partForm.value = {
-    name: '',
-    quantity: 1
-  }
+  announce('Repuesto registrado (modo de prueba).')
 }
-
-
-async function savePart() {
-  if (!canRegistro.value && !isAdmin.value) {
-    announce('No tenés permiso para agregar repuestos.')
+function saveActa() {
+  if (!canRegistro.value) return
+  if (!actaForm.value.date || !actaForm.value.topics.trim()) {
+    announce('Completá la fecha y los temas de la reunión.')
     return
   }
-
-  const name = partForm.value.name.trim()
-  const quantity = Number(partForm.value.quantity)
-
-  if (!name) {
-    announce('Ingresá el nombre del repuesto.')
-    return
-  }
-
-  if (!Number.isInteger(quantity) || quantity < 0) {
-    announce('La cantidad debe ser un número entero válido.')
-    return
-  }
-
-  try {
-    if (cloud) {
-      const { error } = await supabase
-        .from('repuestos')
-        .insert({
-          nombre: name,
-          cantidad: quantity
-        })
-
-      if (error) throw error
-
-      await loadCloud()
-    } else {
-      parts.value.push({
-        id: Date.now(),
-        name,
-        quantity,
-        movement: quantity > 0 ? 'Disponible' : 'Sin stock'
-      })
-    }
-
-    closePartForm()
-    announce('Repuesto agregado correctamente.')
-  } catch (error) {
-    console.error('Error al guardar repuesto:', error)
-    announce('No se pudo agregar el repuesto.')
-  }
+  if (supabase) { saveActaCloud(); return }
+  actas.value.unshift({ ...actaForm.value, id: Date.now(), simulated: true })
+  actaForm.value = { date: '', attendees: '', topics: '', decisions: '' }
+  announce('Acta guardada en este navegador (dato de prueba).')
 }
-
-
-function findPart(id) {
-  return parts.value.find(
-    item => String(item.id) === String(id)
-  )
-}
-
-
-
-function openMoveForm(part = null) {
-  if (!canRegistro.value && !canEditRepair.value && !isAdmin.value) {
-    announce('No tenés permiso para registrar movimientos.')
-    return
-  }
-
-  moveForm.value = {
-    partId: part ? String(part.id) : '',
-    type: 'Ingreso',
-    quantity: 1,
-    note: ''
-  }
-
-  showMoveForm.value = true
-}
-
-function closeMoveForm() {
-  showMoveForm.value = false
-
-  moveForm.value = {
-    partId: '',
-    type: 'Ingreso',
-    quantity: 1,
-    note: ''
-  }
-}
-
-
-async function saveMovement() {
-  if (!canRegistro.value && !isAdmin.value) {
-    announce('No tenés permiso para modificar el inventario.')
-    return
-  }
-
-  const part = findPart(moveForm.value.partId)
-  const quantity = Number(moveForm.value.quantity)
-  const type = moveForm.value.type
-  const note = moveForm.value.note.trim()
-
-  if (!part) {
-    announce('Seleccioná un repuesto.')
-    return
-  }
-
-  if (!Number.isInteger(quantity) || quantity <= 0) {
-    announce('Ingresá una cantidad válida.')
-    return
-  }
-
-  if (!['Ingreso', 'Egreso'].includes(type)) {
-    announce('Seleccioná un tipo de movimiento válido.')
-    return
-  }
-
-  const currentQuantity = Number(part.quantity || 0)
-
-  if (type === 'Egreso' && quantity > currentQuantity) {
-    announce('No hay stock suficiente para realizar ese retiro.')
-    return
-  }
-
-  const newQuantity = type === 'Ingreso'
-    ? currentQuantity + quantity
-    : currentQuantity - quantity
-
-  try {
-    if (cloud) {
-      const { error: updateError } = await supabase
-        .from('repuestos')
-        .update({
-          cantidad: newQuantity
-        })
-        .eq('id', part.id)
-
-      if (updateError) throw updateError
-
-      const { error: movementError } = await supabase
-        .from('movimientos_repuestos')
-        .insert({
-          repuesto_id: part.id,
-          tipo: type,
-          cantidad: quantity,
-          nota: note,
-          usuario_id: session.value?.user?.id,
-          fecha: new Date().toISOString()
-        })
-
-      if (movementError) {
-        await loadCloud()
-        throw movementError
-      }
-
-      await loadCloud()
-    } else {
-      part.quantity = newQuantity
-      part.movement = newQuantity > 0
-        ? 'Disponible'
-        : 'Sin stock'
-
-      movements.value.unshift({
-        id: Date.now(),
-        partId: part.id,
-        partName: part.name,
-        type,
-        quantity,
-        note,
-        date: new Date().toISOString(),
-        user: currentTeacher.value
-      })
-    }
-
-    closeMoveForm()
-    announce('Movimiento registrado correctamente.')
-  } catch (error) {
-    console.error('Error al registrar movimiento:', error)
-    announce('No se pudo registrar el movimiento.')
-  }
-}
-
-
-
-const movementHistory = computed(() => {
-  return [...movements.value].sort((a, b) => {
-    const dateA = new Date(a.fecha || a.date || 0).getTime()
-    const dateB = new Date(b.fecha || b.date || 0).getTime()
-
-    return dateB - dateA
-  })
-})
-
-
-
-const inventorySummary = computed(() => {
-  const totalTypes = parts.value.length
-
-  const totalUnits = parts.value.reduce(
-    (total, part) => total + Number(part.quantity || 0),
-    0
-  )
-
-  const withoutStock = parts.value.filter(
-    part => Number(part.quantity || 0) === 0
-  ).length
-
-  const lowStock = parts.value.filter(
-    part => Number(part.quantity || 0) > 0 &&
-      Number(part.quantity || 0) <= 2
-  ).length
-
-  return {
-    totalTypes,
-    totalUnits,
-    withoutStock,
-    lowStock
-  }
-})
-
-
-
-  
-
-function openActaForm() {
-  if (!canRegistro.value && !isAdmin.value) {
-    announce('No tenés permiso para crear actas.')
-    return
-  }
-
-  actaForm.value = {
-    date: new Date().toISOString().slice(0, 10),
-    attendees: '',
-    topics: '',
-    decisions: ''
-  }
-
-  showActaForm.value = true
-}
-
-function closeActaForm() {
-  showActaForm.value = false
-
-  actaForm.value = {
-    date: '',
-    attendees: '',
-    topics: '',
-    decisions: ''
-  }
-}
-
-
-// GUARDAR ACTA
-
-
-async function saveActa() {
-  if (!canRegistro.value && !isAdmin.value) {
-    announce('No tenés permiso para guardar actas.')
-    return
-  }
-
-  const date = actaForm.value.date
-  const attendees = actaForm.value.attendees.trim()
-  const topics = actaForm.value.topics.trim()
-  const decisions = actaForm.value.decisions.trim()
-
-  if (!date || !attendees || !topics) {
-    announce('Completá la fecha, los participantes y los temas.')
-    return
-  }
-
-  const newActa = {
-    date,
-    attendees,
-    topics,
-    decisions,
-    createdBy: currentTeacher.value
-  }
-
-  try {
-    if (cloud) {
-      const { error } = await supabase
-        .from('actas')
-        .insert({
-          fecha: date,
-          asistentes: attendees,
-          temas: topics,
-          decisiones: decisions,
-          usuario_id: session.value?.user?.id
-        })
-
-      if (error) throw error
-
-      const { data, error: readError } = await supabase
-        .from('actas')
-        .select('*')
-        .order('fecha', { ascending: false })
-
-      if (readError) throw readError
-
-      actas.value = data || []
-    } else {
-      actas.value.unshift({
-        id: Date.now(),
-        ...newActa
-      })
-    }
-
-    closeActaForm()
-    announce('Acta guardada correctamente.')
-  } catch (error) {
-    console.error('Error al guardar acta:', error)
-    announce('No se pudo guardar el acta.')
-  }
-}
-
-
-
-const orderedActas = computed(() =>
-  [...actas.value].sort((a, b) => {
-    const dateA = new Date(a.fecha || a.date || 0).getTime()
-    const dateB = new Date(b.fecha || b.date || 0).getTime()
-    return dateB - dateA
-  })
-)
-
-
-// TESORERÍA: PERMISOS Y FORMULARIO
-
-
-function openCashForm() {
-  if (!canTreasury.value) {
-    announce('Solo Tesorería y Administración pueden registrar movimientos.')
-    return
-  }
-
-  cashForm.value = {
-    date: new Date().toISOString().slice(0, 10),
-    type: 'Ingreso',
-    concept: '',
-    amount: ''
-  }
-
-  showCashForm.value = true
-}
-
-function closeCashForm() {
-  showCashForm.value = false
-
-  cashForm.value = {
-    date: new Date().toISOString().slice(0, 10),
-    type: 'Ingreso',
-    concept: '',
-    amount: ''
-  }
-}
-
-
-
-async function saveCash() {
-  if (!canTreasury.value) {
-    announce('No tenés permiso para modificar la tesorería.')
-    return
-  }
-
-  const date = cashForm.value.date
-  const type = cashForm.value.type
-  const concept = cashForm.value.concept.trim()
-  const amount = Number(cashForm.value.amount)
-
-  if (!date || !concept) {
-    announce('Completá la fecha y el concepto.')
-    return
-  }
-
-  if (!['Ingreso', 'Egreso'].includes(type)) {
-    announce('Seleccioná Ingreso o Egreso.')
-    return
-  }
-
-  if (!Number.isFinite(amount) || amount <= 0) {
-    announce('Ingresá un importe mayor que cero.')
-    return
-  }
-
-  // No permitir que un egreso supere el saldo disponible.
-  if (type === 'Egreso' && amount > cashTotals.value.balance) {
-    announce('No hay saldo suficiente para registrar ese egreso.')
-    return
-  }
-
-  try {
-    if (cloud) {
-      const { error } = await supabase
-        .from('movimientos_caja')
-        .insert({
-          fecha: date,
-          tipo: type,
-          concepto: concept,
-          monto: amount,
-          usuario_id: session.value?.user?.id
-        })
-
-      if (error) throw error
-
-      const { data, error: readError } = await supabase
-        .from('movimientos_caja')
-        .select('*')
-        .order('fecha', { ascending: false })
-
-      if (readError) throw readError
-
-      cash.value = (data || []).map(normalizeCash)
-    } else {
-      cash.value.unshift({
-        id: Date.now(),
-        date,
-        type,
-        concept,
-        amount
-      })
-    }
-
-    closeCashForm()
-    announce('Movimiento de tesorería registrado correctamente.')
-  } catch (error) {
-    console.error('Error al guardar movimiento de caja:', error)
-    announce('No se pudo registrar el movimiento de tesorería.')
-  }
-}
-
-
-// TESORERÍA: HISTORIAL
-
-
-const orderedCash = computed(() =>
-  [...cash.value].sort((a, b) => {
-    const dateA = new Date(a.fecha || a.date || 0).getTime()
-    const dateB = new Date(b.fecha || b.date || 0).getTime()
-    return dateB - dateA
-  })
-)
-
-
-
-const treasurySummary = computed(() => {
-  const totals = cashTotals.value
-
-  return {
-    income: totals.income,
-    expense: totals.expense,
-    balance: totals.balance,
-    movements: cash.value.length
-  }
-})
-
-
-
-const recentRequests = computed(() => {
-  return [...requests.value]
-    .sort((a, b) => {
-      return new Date(b.fecha || 0) - new Date(a.fecha || 0)
-    })
-    .slice(0, 5)
-})
-
-const reportSummary = computed(() => {
-  const total = requests.value.length
-
-  const pendientes = requests.value.filter(item =>
-    ['Pendiente', 'En espera', 'Recibido'].includes(item.estado)
-  ).length
-
-  const enProceso = requests.value.filter(item =>
-    ['En reparación', 'En proceso'].includes(item.estado)
-  ).length
-
-  const terminados = requests.value.filter(item =>
-    ['Terminado', 'Entregado', 'Finalizado'].includes(item.estado)
-  ).length
-
-  const cancelados = requests.value.filter(item =>
-    item.estado === 'Cancelado'
-  ).length
-
-  return {
-    total,
-    pendientes,
-    enProceso,
-    terminados,
-    cancelados
-  }
-})
-
-const requestByPriority = computed(() => {
-  return {
-    alta: requests.value.filter(item => item.urgencia === 'Alta').length,
-    media: requests.value.filter(item => item.urgencia === 'Media').length,
-    baja: requests.value.filter(item => item.urgencia === 'Baja').length
-  }
-})
-
-const requestByStatus = computed(() => {
-  const statuses = [
-    'Pendiente',
-    'En reparación',
-    'Terminado',
-    'Entregado',
-    'Cancelado'
-  ]
-
-  return statuses.map(status => ({
-    label: status,
-    value: requests.value.filter(item => item.estado === status).length
-  }))
-})
-
-const lowStockParts = computed(() => {
-  return parts.value.filter(part => Number(part.cantidad || 0) <= 2)
-})
-
-const totalRequests = computed(() => requests.value.length)
-
-const completedRequests = computed(() => {
-  return requests.value.filter(item =>
-    ['Terminado', 'Entregado', 'Finalizado'].includes(item.estado)
-  ).length
-})
-
-const completionPercentage = computed(() => {
-  if (!totalRequests.value) return 0
-
-  return Math.round(
-    (completedRequests.value / totalRequests.value) * 100
-  )
-})
-
-const dashboardGreeting = computed(() => {
-  const hour = new Date().getHours()
-
-  if (hour < 12) return '¡Buenos días!'
-  if (hour < 19) return '¡Buenas tardes!'
-
-  return '¡Buenas noches!'
-})
-
-function formatDate(value) {
-  if (!value) return 'Sin fecha'
-
-  const date = new Date(value)
-
-  if (Number.isNaN(date.getTime())) return 'Sin fecha'
-
-  return date.toLocaleDateString('es-AR')
-}
-
-function formatDateTime(value) {
-  if (!value) return 'Sin fecha'
-
-  const date = new Date(value)
-
-  if (Number.isNaN(date.getTime())) return 'Sin fecha'
-
-  return date.toLocaleString('es-AR')
-}
-
-function printReport() {
-  window.print()
-}
-
-function exportRequestsCSV() {
-  const headers = [
-    'Fecha',
-    'Docente',
-    'Equipo',
-    'Problema',
-    'Urgencia',
-    'Estado'
-  ]
-
-  const rows = requests.value.map(item => [
-    item.fecha || '',
-    item.docente || '',
-    item.equipo || '',
-    item.problema || '',
-    item.urgencia || '',
-    item.estado || ''
-  ])
-
-  const csv = [headers, ...rows]
-    .map(row =>
-      row.map(value =>
-        `"${String(value ?? '').replace(/"/g, '""')}"`
-      ).join(';')
-    )
-    .join('\n')
-
-  const blob = new Blob(
-    ['\uFEFF' + csv],
-    { type: 'text/csv;charset=utf-8;' }
-  )
-
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-
-  link.href = url
-  link.download = 'servitec-pedidos.csv'
-  link.click()
-
-  URL.revokeObjectURL(url)
-
-  announce('Informe descargado correctamente.')
-}
-
-function clearNotice() {
-  notice.value = ''
-}
-
-function canAccessPage(target) {
-  const permissions = {
-    inicio: true,
-    pedidos: true,
-    reparaciones: canEditRepair.value,
-    inventario: canRegistro.value || isAdmin.value,
-    movimientos: canRegistro.value || isAdmin.value,
-    actas: canRegistro.value || isAdmin.value,
-    estadisticas: canSeeStats.value,
-    informes: canSeeStats.value,
-    usuarios: isAdmin.value,
-    tesoreria: canTreasury.value
-  }
-
-  return Boolean(permissions[target])
-}
-
 </script>
-
 
 <template>
   <div class="app-shell">
-
-    <!-- AVISOS -->
-    <transition name="fade">
-      <div
-        v-if="notice"
-        class="notice"
-        role="status"
-      >
-        <span>{{ notice }}</span>
-        <button
-          type="button"
-          class="notice-close"
-          @click="clearNotice"
-        >
-          ×
-        </button>
-      </div>
-    </transition>
-
-    
-
-    
-
-<main v-if="!session" class="auth-screen">
-  <section class="auth-card">
-
-    <div class="auth-brand">
-      <div>
-        <p class="brand-name">SERVITEC</p>
-        <p class="brand-subtitle">Servicio técnico escolar</p>
-      </div>
+    <div v-if="needsLogin" class="auth">
+      <form class="auth-card" novalidate @submit.prevent="submitAuth">
+        <h1>SERVITEC</h1>
+        <p class="auth-sub">{{ authMode === 'register' ? 'Crear cuenta' : 'Bienvenido' }}</p>
+        <p v-if="authLoading" class="auth-sub">Verificando sesión…</p>
+        <template v-else>
+          <p v-if="connState==='error'" class="auth-error" role="alert">No hay conexión con Supabase.</p>
+          <label v-if="authMode==='register'">Nombre<input v-model="loginForm.nombre" type="text" autocomplete="name" maxlength="60" /></label>
+          <label>Usuario<input v-model="loginForm.email" type="email" autocomplete="username" placeholder="correo electrónico" /></label>
+          <label>Contraseña<input v-model="loginForm.password" type="password" :placeholder="authMode==='register' ? 'mínimo 6 caracteres' : ''" :autocomplete="authMode==='register' ? 'new-password' : 'current-password'" /></label>
+          <label v-if="authMode==='register'">Rol
+            <select v-model="loginForm.rol"><option v-for="r in signupRoles" :key="r.value" :value="r.value">{{ r.label }}</option></select>
+          </label>
+          <p v-if="authMode==='register'" class="auth-detail">El administrador aprueba el rol.</p>
+          <p v-if="authError" class="auth-error" role="alert">{{ authError }}</p>
+          <p v-if="authDebug" class="auth-detail">{{ authDebug }}</p>
+          <p v-if="authInfo" class="auth-ok" role="status"><span>✔</span>{{ authInfo }}</p>
+          <button class="auth-main" type="submit" :disabled="authBusy">{{ authBusy ? 'Procesando…' : (authMode==='register' ? 'Crear cuenta' : 'Iniciar sesión') }}</button>
+          <button class="auth-alt" type="button" :disabled="authBusy" @click="setAuthMode(authMode==='register' ? 'login' : 'register')">{{ authMode==='register' ? 'Ya tengo cuenta' : 'Registrarme' }}</button>
+        </template>
+      </form>
     </div>
+    <header v-if="!needsLogin" class="topbar">
+      <a class="brand" href="#" @click.prevent="page='inicio'">
+        <span class="brand-icon">S</span><span><strong>SERVITEC</strong><small>Soporte técnico escolar</small></span>
+      </a>
+      <div v-if="cloud && session" class="role-select">{{ session.user.email }} · {{ role }} <button class="mini" @click="signOut">Salir</button></div>
+      <label v-else-if="!cloud" class="role-select">Vista de prueba
+        <select v-model="role" aria-label="Seleccionar rol simulado">
+          <option>Docente</option><option>Atención y Comunicación</option><option>Técnico</option><option>Registro y Logística</option><option>Tesorero</option>
+        </select>
+      </label>
+    </header>
 
-    <div class="auth-heading">
-      <h1>
-        {{ authMode === 'login' ? 'Bienvenidos' : 'Crear una cuenta' }}
-      </h1>
-      <p>
-        {{
-          authMode === 'login'
-            ? 'Ingresá para continuar con tu espacio de trabajo.'
-            : 'Completá tus datos para registrarte.'
-        }}
-      </p>
-    </div>
-
-    <form class="auth-form" @submit.prevent="submitAuth">
-
-      <div v-if="authMode === 'register'" class="field">
-        <label for="register-name">Nombre completo</label>
-        <input
-          id="register-name"
-          v-model="loginForm.nombre"
-          type="text"
-          placeholder="Ingresá tu nombre"
-          autocomplete="name"
-          required
-        />
-      </div>
-
-      <div class="field">
-        <label for="auth-email">Correo electrónico</label>
-        <input
-          id="auth-email"
-          v-model="loginForm.email"
-          type="email"
-          placeholder="nombre@correo.com"
-          autocomplete="email"
-          required
-        />
-      </div>
-
-      <div class="field">
-        <label for="auth-password">Contraseña</label>
-        <input
-          id="auth-password"
-          v-model="loginForm.password"
-          type="password"
-          placeholder="Mínimo 6 caracteres"
-          :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'"
-          minlength="6"
-          required
-        />
-      </div>
-
-      <p v-if="authError" style="color:#dc2626; font-size:14px; margin:10px 0;">
-        {{ authError }}
-      </p>
-
-      <p v-if="authInfo" style="color:#16834a; font-size:14px; margin:10px 0;">
-        {{ authInfo }}
-      </p>
-
-      <button
-        type="submit"
-        class="primary-button auth-submit"
-        :disabled="authBusy"
-        style="width:100%; min-height:48px; border-radius:12px; font-size:16px; font-weight:600;"
-      >
-        {{
-          authBusy
-            ? 'Procesando...'
-            : authMode === 'login'
-              ? 'Iniciar sesión'
-              : 'Crear cuenta'
-        }}
-      </button>
-
-    </form>
-
-    <div style="display:flex; flex-direction:column; align-items:center; gap:12px; margin-top:24px; padding-top:20px; border-top:1px solid #e5e7eb;">
-      <span style="font-size:14px; color:#64748b;">
-        {{
-          authMode === 'login'
-            ? '¿Todavía no tenés una cuenta?'
-            : '¿Ya tenés una cuenta?'
-        }}
-      </span>
-
-      <button
-        type="button"
-        @click="setAuthMode(authMode === 'login' ? 'register' : 'login')"
-        style="width:100%; min-height:46px; border:1px solid #cbd5e1; border-radius:12px; background:#f8fafc; color:#1e40af; font-size:15px; font-weight:600; cursor:pointer;"
-      >
-        {{ authMode === 'login' ? 'Registrarme' : 'Iniciar sesión' }}
-      </button>
-    </div>
-
-  </section>
-</main>
-
-
-
-    <div v-else class="main-layout">
-
-
+    <div v-if="!needsLogin" class="layout">
       <aside class="sidebar">
-
-        <div class="sidebar-brand">
-          <div class="brand-icon">S</div>
-          <div>
-            <p class="brand-name">SERVITEC</p>
-            <p class="brand-subtitle">Gestión técnica</p>
-          </div>
-        </div>
-
-        <div class="sidebar-user">
-          <div class="user-avatar">
-            {{ (currentTeacher || 'U').charAt(0).toUpperCase() }}
-          </div>
-
-          <div class="user-info">
-            <strong>{{ currentTeacher || 'Usuario' }}</strong>
-            <span>{{ role }}</span>
-          </div>
-        </div>
-
-        <nav class="sidebar-nav">
-
-          <p class="nav-heading">GENERAL</p>
-
-          <button
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'inicio' }"
-            @click="goTo('inicio')"
-          >
-            <span class="nav-icon">⌂</span>
-            <span>Inicio</span>
-          </button>
-
-          <button
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'pedidos' }"
-            @click="goTo('pedidos')"
-          >
-            <span class="nav-icon">▤</span>
-            <span>Pedidos</span>
-            <span class="nav-count">{{ requests.length }}</span>
-          </button>
-
-          <button
-            v-if="canEditRepair"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'reparaciones' }"
-            @click="goTo('reparaciones')"
-          >
-            <span class="nav-icon">⚙</span>
-            <span>Reparaciones</span>
-          </button>
-
-          <p class="nav-heading">OPERACIONES</p>
-
-          <button
-            v-if="canRegistro || isAdmin"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'inventario' }"
-            @click="goTo('inventario')"
-          >
-            <span class="nav-icon">▦</span>
-            <span>Inventario</span>
-          </button>
-
-          <button
-            v-if="canRegistro || isAdmin"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'movimientos' }"
-            @click="goTo('movimientos')"
-          >
-            <span class="nav-icon">↔</span>
-            <span>Movimientos</span>
-          </button>
-
-          <button
-            v-if="canRegistro || isAdmin"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'actas' }"
-            @click="goTo('actas')"
-          >
-            <span class="nav-icon">▧</span>
-            <span>Actas</span>
-          </button>
-
-          <p class="nav-heading">GESTIÓN</p>
-
-          <button
-            v-if="canTreasury"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'tesoreria' }"
-            @click="goTo('tesoreria')"
-          >
-            <span class="nav-icon">$</span>
-            <span>Tesorería</span>
-          </button>
-
-          <button
-            v-if="canSeeStats"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'estadisticas' }"
-            @click="goTo('estadisticas')"
-          >
-            <span class="nav-icon">▥</span>
-            <span>Estadísticas</span>
-          </button>
-
-          <button
-            v-if="canSeeStats"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'informes' }"
-            @click="goTo('informes')"
-          >
-            <span class="nav-icon">▤</span>
-            <span>Informes</span>
-          </button>
-
-          <button
-            v-if="isAdmin"
-            type="button"
-            class="nav-link"
-            :class="{ active: page === 'usuarios' }"
-            @click="goTo('usuarios')"
-          >
-            <span class="nav-icon">♙</span>
-            <span>Usuarios y roles</span>
-          </button>
-
-        </nav>
-
-        <div class="sidebar-bottom">
-          <button
-            type="button"
-            class="nav-link logout-link"
-            @click="signOut"
-          >
-            <span class="nav-icon">↪</span>
-            <span>Cerrar sesión</span>
-          </button>
-
-          <p class="sidebar-version">SERVITEC · Sistema de gestión</p>
-        </div>
-
+        <p class="nav-caption">MENÚ PRINCIPAL</p>
+        <button :class="{active:page==='inicio'}" @click="page='inicio'">⌂ <span>Inicio</span></button>
+        <button v-if="role==='Docente' || canManageRequests" @click="page='pedidos'; openNewRequest()">＋ <span>Nueva solicitud</span></button>
+        <button :class="{active:page==='pedidos'}" @click="page='pedidos'">▤ <span>{{ role==='Docente' ? 'Mis pedidos' : 'Gestión de pedidos' }}</span></button>
+        <button v-if="role!=='Docente'" :class="{active:page==='reparaciones'}" @click="page='reparaciones'">⚒ <span>Reparaciones</span></button>
+        <button v-if="role!=='Docente'" :class="{active:page==='repuestos'}" @click="page='repuestos'">▣ <span>Repuestos</span></button>
+        <button v-if="role!=='Docente'" :class="{active:page==='actas'}" @click="page='actas'">☷ <span>Actas</span></button>
+        <button v-if="canSeeStats" :class="{active:page==='tablero'}" @click="page='tablero'">◔ <span>Tablero</span></button>
+        <button v-if="canSeeStats" :class="{active:page==='informe'}" @click="page='informe'">☰ <span>Informe</span></button>
+        <button v-if="canTreasury" :class="{active:page==='caja'}" @click="page='caja'">＄ <span>Caja</span></button>
+        <button v-if="role==='Administrador'" :class="{active:page==='admin'}" @click="page='admin'">⚙ <span>Administración</span></button>
+        <div class="sidebar-note"><strong>Versión final</strong><p v-if="cloud">Ingresaste con tu cuenta. Los pedidos, fichas, repuestos y actas se guardan en Supabase.</p><p v-else>Los roles están simulados. No usar datos personales reales en esta demostración.</p></div>
       </aside>
 
-      <!-- CONTENIDO -->
-      <main class="content-area">
-
-        <header class="topbar">
-          <div>
-            <p class="topbar-label">SERVITEC / {{ page }}</p>
-            <h2>{{ dashboardGreeting }}</h2>
+      <main class="main">
+        <div v-if="notice" class="toast" role="status">{{ notice }}</div>
+        <section v-if="page==='inicio'">
+          <div class="welcome">
+            <div><p class="eyebrow">PRECOOPERATIVA ESCOLAR</p><h1>{{ cloud && currentTeacher ? 'Hola, ' + currentTeacher + '. Te damos la bienvenida a SERVITEC' : 'Hola, bienvenido a SERVITEC' }}</h1><p v-if="cloud">Tu rol en la precooperativa: <strong>{{ role }}</strong>. Gestionamos pedidos de soporte y mantenimiento de equipos escolares.</p><p v-else>Gestionamos pedidos de soporte y mantenimiento de equipos escolares.</p>
+              <button class="primary" @click="openNewRequest" v-if="role==='Docente'">＋ Solicitar reparación</button>
+              <button class="primary" @click="page='pedidos'" v-else>Ver pedidos</button>
+            </div><div class="welcome-art">🛠️<span>Soporte<br/>que conecta</span></div>
           </div>
-
-          <div class="topbar-user">
-            <span class="topbar-role">{{ role }}</span>
-            <div class="user-avatar small-avatar">
-              {{ (currentTeacher || 'U').charAt(0).toUpperCase() }}
-            </div>
+          <div class="demo-banner" v-if="cloud && requestedRole">ⓘ Tu cuenta está activa como {{ role }}. Pediste el rol {{ requestedRole }}: el administrador tiene que aprobarlo.</div>
+          <div class="demo-banner" v-if="cloud">ⓘ Conectado a Supabase · Los datos se guardan en la base de datos.</div>
+          <div class="demo-banner" v-else>ⓘ DEMOSTRACIÓN · Se utilizan datos ficticios. Los cambios se guardan solo en este navegador.</div>
+          <div class="stat-grid">
+            <div class="stat-card"><span>Pedidos registrados</span><strong>{{stats.total}}</strong><small>Total registrados</small></div>
+            <div class="stat-card"><span>Pendientes</span><strong>{{stats.pending}}</strong><small>Esperan revisión</small></div>
+            <div class="stat-card"><span>En reparación</span><strong>{{stats.repair}}</strong><small>En proceso</small></div>
+            <div class="stat-card"><span>Finalizados</span><strong>{{stats.done}}</strong><small>Listos para retirar o entregados</small></div>
           </div>
-        </header>
-
-
-        
-
-        <section v-if="page === 'inicio'" class="page-content">
-
-          <div class="welcome-panel">
-            <div>
-              <p class="eyebrow">PANEL PRINCIPAL</p>
-              <h1>¡Hola, {{ greetingName }}!</h1>
-              <p>Este es el resumen general de SERVITEC.</p>
-            </div>
-            <div class="welcome-decoration">✦</div>
+          <div class="stat-grid" v-if="role!=='Docente'">
+            <div class="stat-card"><span>Repuestos</span><strong>{{partsTotal}}</strong><small>{{parts.length}} tipos en inventario</small></div>
+            <template v-if="canTreasury">
+              <div class="stat-card"><span>Ingresos</span><strong>{{money(cashTotals.income)}}</strong><small>Caja</small></div>
+              <div class="stat-card"><span>Egresos</span><strong>{{money(cashTotals.expense)}}</strong><small>Caja</small></div>
+              <div class="stat-card"><span>Saldo</span><strong>{{money(cashTotals.balance)}}</strong><small>Ingresos − egresos</small></div>
+            </template>
           </div>
-
-          <div class="stats-grid">
-
-            <article class="stat-card">
-              <div class="stat-icon blue-icon">▤</div>
-              <div>
-                <p class="stat-label">Total de pedidos</p>
-                <h2>{{ stats.total }}</h2>
-                <span class="stat-description">Solicitudes registradas</span>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div class="stat-icon orange-icon">◷</div>
-              <div>
-                <p class="stat-label">Pendientes</p>
-                <h2>{{ stats.pending }}</h2>
-                <span class="stat-description">Esperando atención</span>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div class="stat-icon purple-icon">⚙</div>
-              <div>
-                <p class="stat-label">En reparación</p>
-                <h2>{{ stats.inProgress }}</h2>
-                <span class="stat-description">Trabajos en curso</span>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div class="stat-icon green-icon">✓</div>
-              <div>
-                <p class="stat-label">Finalizados</p>
-                <h2>{{ stats.completed }}</h2>
-                <span class="stat-description">Trabajos completados</span>
-              </div>
-            </article>
-
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">ACTIVIDAD RECIENTE</p>
-                <h2>Últimos pedidos</h2>
-              </div>
-
-              <button
-                type="button"
-                class="secondary-button"
-                @click="goTo('pedidos')"
-              >
-                Ver todos
-              </button>
-            </div>
-
-            <div v-if="recentRequests.length" class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Docente</th>
-                    <th>Equipo</th>
-                    <th>Fecha</th>
-                    <th>Estado</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr
-                    v-for="item in recentRequests"
-                    :key="item.id"
-                  >
-                    <td>{{ item.docente }}</td>
-                    <td>{{ item.equipo }}</td>
-                    <td>{{ formatDate(item.fecha) }}</td>
-                    <td>
-                      <span :class="['status-badge', statusClass(item.estado)]">
-                        {{ item.estado }}
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div v-else class="empty-state">
-              <span>▤</span>
-              <h3>Todavía no hay pedidos</h3>
-              <p>Cuando se registren solicitudes, aparecerán acá.</p>
-            </div>
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">ESTADO DEL SERVICIO</p>
-                <h2>Progreso general</h2>
-              </div>
-              <strong>{{ completionPercentage }}%</strong>
-            </div>
-
-            <div class="progress-track">
-              <div
-                class="progress-fill"
-                :style="{ width: completionPercentage + '%' }"
-              ></div>
-            </div>
-
-            <p class="muted-text">
-              {{ completedRequests }} de {{ totalRequests }} pedidos completados.
-            </p>
-          </div>
-
-        </section>
-
-        
-
-        <section v-else-if="page === 'pedidos'" class="page-content">
-
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">SOLICITUDES</p>
-              <h1>Pedidos de soporte</h1>
-              <p>Registro y seguimiento de los pedidos técnicos.</p>
-            </div>
-
-            <button
-              type="button"
-              class="primary-button"
-              @click="openRequestForm"
-            >
-              + Nuevo pedido
-            </button>
-          </div>
-
-          <div class="filter-bar">
-            <input
-              v-model="search"
-              type="search"
-              placeholder="Buscar por docente, equipo o problema..."
-              class="search-input"
-            />
-
-            <select v-model="filterStatus" class="filter-select">
-              <option value="Todos">Todos los estados</option>
-              <option value="Pendiente">Pendiente</option>
-              <option value="En reparación">En reparación</option>
-              <option value="Terminado">Terminado</option>
-              <option value="Entregado">Entregado</option>
-              <option value="Cancelado">Cancelado</option>
-            </select>
-          </div>
-
-          <div class="content-card">
-
-            <div class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Docente</th>
-                    <th>Equipo</th>
-                    <th>Problema</th>
-                    <th>Urgencia</th>
-                    <th>Fecha</th>
-                    <th>Estado</th>
-                    <th>Acciones</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr
-                    v-for="item in filteredRequests"
-                    :key="item.id"
-                  >
-                    <td>{{ item.docente }}</td>
-                    <td>{{ item.equipo }}</td>
-                    <td class="problem-cell">{{ item.problema }}</td>
-                    <td>
-                      <span class="priority-text">
-                        {{ item.urgencia }}
-                      </span>
-                    </td>
-                    <td>{{ formatDate(item.fecha) }}</td>
-                    <td>
-                      <span :class="['status-badge', statusClass(item.estado)]">
-                        {{ item.estado }}
-                      </span>
-                    </td>
-                    <td>
-                      <div class="table-actions">
-                        <button
-                          v-if="canManageRequests"
-                          type="button"
-                          class="small-action"
-                          @click="editRequest(item)"
-                        >
-                          Editar
-                        </button>
-
-                        <button
-                          v-if="canEditRepair"
-                          type="button"
-                          class="small-action"
-                          @click="openRepair(item)"
-                        >
-                          Reparar
-                        </button>
-
-                        <button
-                          v-if="canManageRequests"
-                          type="button"
-                          class="small-action danger-action"
-                          @click="cancelRequest(item)"
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-
-                  <tr v-if="!filteredRequests.length">
-                    <td colspan="7">
-                      <div class="empty-state">
-                        <span>⌕</span>
-                        <h3>No se encontraron pedidos</h3>
-                        <p>Probá cambiar la búsqueda o el filtro.</p>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-          </div>
-
-          
-
-          <div v-if="showRequestForm" class="modal-backdrop">
-            <section class="modal-card">
-
-              <div class="modal-heading">
-                <div>
-                  <p class="eyebrow">SOLICITUD TÉCNICA</p>
-                  <h2>{{ editingId ? 'Editar pedido' : 'Nuevo pedido' }}</h2>
-                </div>
-
-                <button
-                  type="button"
-                  class="modal-close"
-                  @click="closeRequestForm"
-                >
-                  ×
-                </button>
-              </div>
-
-              <form class="modal-form" @submit.prevent="saveRequest">
-
-                <div class="field">
-                  <label>Nombre del docente</label>
-                  <input
-                    v-model="form.docente"
-                    type="text"
-                    placeholder="Nombre y apellido"
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Equipo</label>
-                  <input
-                    v-model="form.equipo"
-                    type="text"
-                    placeholder="Ej. Computadora, impresora..."
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Inventario o identificación</label>
-                  <input
-                    v-model="form.inventario"
-                    type="text"
-                    placeholder="Número de inventario"
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Descripción del problema</label>
-                  <textarea
-                    v-model="form.problema"
-                    rows="4"
-                    placeholder="Describí qué problema presenta el equipo..."
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="form-grid">
-                  <div class="field">
-                    <label>Urgencia</label>
-                    <select v-model="form.urgencia" required>
-                      <option value="Baja">Baja</option>
-                      <option value="Media">Media</option>
-                      <option value="Alta">Alta</option>
-                    </select>
-                  </div>
-
-                  <div class="field">
-                    <label>Fecha</label>
-                    <input
-                      v-model="form.fecha"
-                      type="date"
-                      required
-                    />
-                  </div>
-                </div>
-
-                <div class="modal-actions">
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click="closeRequestForm"
-                  >
-                    Volver
-                  </button>
-
-                  <button type="submit" class="primary-button">
-                    Guardar pedido
-                  </button>
-                </div>
-
-              </form>
-            </section>
-          </div>
-
-        </section>
-
-        
-
-        <section v-else-if="page === 'reparaciones'" class="page-content">
-
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">SERVICIO TÉCNICO</p>
-              <h1>Reparaciones</h1>
-              <p>Diagnóstico, seguimiento y resolución de problemas.</p>
-            </div>
-          </div>
-
-          <div class="content-card">
-
-            <div class="section-heading">
-              <div>
-                <h2>Pedidos para reparar</h2>
-                <p class="muted-text">
-                  Seleccioná un pedido para registrar el trabajo realizado.
-                </p>
-              </div>
-            </div>
-
-            <div class="repair-list">
-
-              <article
-                v-for="item in requests.filter(request =>
-                  !['Entregado', 'Cancelado'].includes(request.estado)
-                )"
-                :key="item.id"
-                class="repair-card"
-              >
-                <div class="repair-card-main">
-                  <div>
-                    <span class="eyebrow">PEDIDO TÉCNICO</span>
-                    <h3>{{ item.equipo }}</h3>
-                    <p>{{ item.docente }} · {{ formatDate(item.fecha) }}</p>
-                    <p class="repair-problem">{{ item.problema }}</p>
-                  </div>
-
-                  <span :class="['status-badge', statusClass(item.estado)]">
-                    {{ item.estado }}
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  class="secondary-button"
-                  @click="openRepair(item)"
-                >
-                  Registrar reparación
-                </button>
-              </article>
-
-              <div
-                v-if="!requests.length"
-                class="empty-state"
-              >
-                <span>⚙</span>
-                <h3>No hay reparaciones registradas</h3>
-                <p>Los pedidos aparecerán en esta sección.</p>
-              </div>
-
-            </div>
-          </div>
-
-          <!-- FORMULARIO DE REPARACIÓN -->
-
-          <div v-if="showRepairForm" class="modal-backdrop">
-            <section class="modal-card">
-
-              <div class="modal-heading">
-                <div>
-                  <p class="eyebrow">SEGUIMIENTO TÉCNICO</p>
-                  <h2>Registrar reparación</h2>
-                </div>
-
-                <button
-                  type="button"
-                  class="modal-close"
-                  @click="showRepairForm = false"
-                >
-                  ×
-                </button>
-              </div>
-
-              <div v-if="selectedRequest" class="selected-request">
-                <strong>{{ selectedRequest.equipo }}</strong>
-                <span>{{ selectedRequest.docente }}</span>
-                <p>{{ selectedRequest.problema }}</p>
-              </div>
-
-              <form class="modal-form" @submit.prevent="saveRepair">
-
-                <div class="field">
-                  <label>Diagnóstico</label>
-                  <textarea
-                    v-model="repairForm.diagnostico"
-                    rows="3"
-                    placeholder="Indicá cuál es la falla..."
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label>Trabajo realizado</label>
-                  <textarea
-                    v-model="repairForm.trabajo_realizado"
-                    rows="3"
-                    placeholder="Describí la reparación..."
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label>Repuestos utilizados</label>
-                  <textarea
-                    v-model="repairForm.repuestos_utilizados"
-                    rows="2"
-                    placeholder="Indicá los repuestos utilizados, si corresponde"
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label>Estado del pedido</label>
-                  <select v-model="repairForm.estado" required>
-                    <option value="En reparación">En reparación</option>
-                    <option value="Terminado">Terminado</option>
-                    <option value="Entregado">Entregado</option>
-                  </select>
-                </div>
-
-                <div class="modal-actions">
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click="showRepairForm = false"
-                  >
-                    Volver
-                  </button>
-
-                  <button type="submit" class="primary-button">
-                    Guardar reparación
-                  </button>
-                </div>
-
-              </form>
-            </section>
-          </div>
-
-        </section>
-
-
-
-        <section v-else-if="page === 'inventario'" class="page-content">
-
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">RECURSOS</p>
-              <h1>Inventario de repuestos</h1>
-              <p>Control de materiales y disponibilidad.</p>
-            </div>
-
-            <button
-              type="button"
-              class="primary-button"
-              @click="openPartForm"
-            >
-              + Agregar repuesto
-            </button>
-          </div>
-
-          <div class="stats-grid">
-            <article class="stat-card">
-              <div class="stat-icon blue-icon">▦</div>
-              <div>
-                <p class="stat-label">Tipos de repuestos</p>
-                <h2>{{ parts.length }}</h2>
-                <span class="stat-description">Artículos registrados</span>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div class="stat-icon orange-icon">!</div>
-              <div>
-                <p class="stat-label">Stock bajo</p>
-                <h2>{{ lowStockParts.length }}</h2>
-                <span class="stat-description">Requieren reposición</span>
-              </div>
-            </article>
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <h2>Listado de repuestos</h2>
-                <p class="muted-text">Existencias disponibles.</p>
-              </div>
-            </div>
-
-            <div class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Repuesto</th>
-                    <th>Cantidad disponible</th>
-                    <th>Disponibilidad</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr v-for="part in parts" :key="part.id">
-                    <td>{{ part.nombre }}</td>
-                    <td>{{ part.cantidad }}</td>
-                    <td>
-                      <span
-                        :class="[
-                          'status-badge',
-                          Number(part.cantidad) <= 2 ? 'status-pending' : 'status-completed'
-                        ]"
-                      >
-                        {{ Number(part.cantidad) <= 2 ? 'Stock bajo' : 'Disponible' }}
-                      </span>
-                    </td>
-                  </tr>
-
-                  <tr v-if="!parts.length">
-                    <td colspan="3">
-                      <div class="empty-state">
-                        <span>▦</span>
-                        <h3>No hay repuestos cargados</h3>
-                        <p>Agregá el primer artículo al inventario.</p>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            
-          <div v-if="showPartForm" class="modal-backdrop">
-            <section class="modal-card">
-
-              <div class="modal-heading">
-                <div>
-                  <p class="eyebrow">INVENTARIO</p>
-                  <h2>Agregar repuesto</h2>
-                </div>
-
-                <button
-                  type="button"
-                  class="modal-close"
-                  @click="closePartForm"
-                >
-                  ×
-                </button>
-              </div>
-
-              <form class="modal-form" @submit.prevent="savePart">
-
-                <div class="field">
-                  <label>Nombre del repuesto</label>
-                  <input
-                    v-model="partForm.nombre"
-                    type="text"
-                    placeholder="Ej. Cable HDMI"
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Cantidad inicial</label>
-                  <input
-                    v-model.number="partForm.cantidad"
-                    type="number"
-                    min="0"
-                    required
-                  />
-                </div>
-
-                <div class="modal-actions">
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click="closePartForm"
-                  >
-                    Volver
-                  </button>
-
-                  <button type="submit" class="primary-button">
-                    Guardar repuesto
-                  </button>
-                </div>
-
-              </form>
-            </section>
-          </div>
-
-        </section>
-
-        
-        <section v-else-if="page === 'movimientos'" class="page-content">
-
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">CONTROL DE STOCK</p>
-              <h1>Movimientos de inventario</h1>
-              <p>Registro de entradas y salidas de materiales.</p>
-            </div>
-
-            <button
-              type="button"
-              class="primary-button"
-              @click="openMoveForm"
-            >
-              + Nuevo movimiento
-            </button>
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <h2>Historial de movimientos</h2>
-                <p class="muted-text">
-                  Entradas y salidas registradas en el sistema.
-                </p>
-              </div>
-            </div>
-
-            <div class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Fecha</th>
-                    <th>Repuesto</th>
-                    <th>Tipo</th>
-                    <th>Cantidad</th>
-                    <th>Detalle</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr
-                    v-for="movement in movementHistory"
-                    :key="movement.id"
-                  >
-                    <td>{{ formatDate(movement.fecha) }}</td>
-                    <td>{{ findPart(movement.repuesto_id)?.nombre || 'Repuesto' }}</td>
-                    <td>
-                      <span
-                        :class="[
-                          'status-badge',
-                          movement.tipo === 'Entrada' ? 'status-completed' : 'status-pending'
-                        ]"
-                      >
-                        {{ movement.tipo }}
-                      </span>
-                    </td>
-                    <td>{{ movement.cantidad }}</td>
-                    <td>{{ movement.nota || '—' }}</td>
-                  </tr>
-
-                  <tr v-if="!movementHistory.length">
-                    <td colspan="5">
-                      <div class="empty-state">
-                        <span>↔</span>
-                        <h3>Sin movimientos registrados</h3>
-                        <p>Los movimientos de stock aparecerán acá.</p>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          
-
-          <div v-if="showMoveForm" class="modal-backdrop">
-            <section class="modal-card">
-
-              <div class="modal-heading">
-                <div>
-                  <p class="eyebrow">CONTROL DE MATERIALES</p>
-                  <h2>Nuevo movimiento</h2>
-                </div>
-
-                <button
-                  type="button"
-                  class="modal-close"
-                  @click="closeMoveForm"
-                >
-                  ×
-                </button>
-              </div>
-
-              <form class="modal-form" @submit.prevent="saveMovement">
-
-                <div class="field">
-                  <label>Repuesto</label>
-                  <select v-model="moveForm.repuesto_id" required>
-                    <option value="" disabled>Seleccioná un repuesto</option>
-                    <option
-                      v-for="part in parts"
-                      :key="part.id"
-                      :value="part.id"
-                    >
-                      {{ part.nombre }} — Stock: {{ part.cantidad }}
-                    </option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label>Tipo de movimiento</label>
-                  <select v-model="moveForm.tipo" required>
-                    <option value="Entrada">Entrada</option>
-                    <option value="Salida">Salida</option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label>Cantidad</label>
-                  <input
-                    v-model.number="moveForm.cantidad"
-                    type="number"
-                    min="1"
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Detalle</label>
-                  <textarea
-                    v-model="moveForm.nota"
-                    rows="3"
-                    placeholder="Motivo del movimiento..."
-                  ></textarea>
-                </div>
-
-                <div class="modal-actions">
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click="closeMoveForm"
-                  >
-                    Volver
-                  </button>
-
-                  <button type="submit" class="primary-button">
-                    Registrar movimiento
-                  </button>
-                </div>
-
-              </form>
-            </section>
-          </div>
-
-        </section>
-
-        
-
-        <section v-else-if="page === 'actas'" class="page-content">
-
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">DOCUMENTACIÓN</p>
-              <h1>Actas y reuniones</h1>
-              <p>Registro de reuniones, temas y decisiones.</p>
-            </div>
-
-            <button
-              type="button"
-              class="primary-button"
-              @click="openActaForm"
-            >
-              + Nueva acta
-            </button>
-          </div>
-
-          <div class="acta-list">
-
-            <article
-              v-for="acta in orderedActas"
-              :key="acta.id"
-              class="content-card acta-card"
-            >
-              <div class="acta-date">
-                <span>FECHA</span>
-                <strong>{{ formatDate(acta.fecha) }}</strong>
-              </div>
-
-              <div class="acta-content">
-                <h3>Acta de reunión</h3>
-                <p><strong>Asistentes:</strong> {{ acta.asistentes }}</p>
-                <p><strong>Temas:</strong> {{ acta.temas }}</p>
-                <p><strong>Decisiones:</strong> {{ acta.decisiones }}</p>
-              </div>
-            </article>
-
-            <div v-if="!orderedActas.length" class="content-card">
-              <div class="empty-state">
-                <span>▧</span>
-                <h3>No hay actas registradas</h3>
-                <p>Las actas creadas aparecerán en esta sección.</p>
-              </div>
-            </div>
-
-          </div>
-
-          
-
-          <div v-if="showActaForm" class="modal-backdrop">
-            <section class="modal-card">
-
-              <div class="modal-heading">
-                <div>
-                  <p class="eyebrow">DOCUMENTACIÓN</p>
-                  <h2>Nueva acta</h2>
-                </div>
-
-                <button
-                  type="button"
-                  class="modal-close"
-                  @click="closeActaForm"
-                >
-                  ×
-                </button>
-              </div>
-
-              <form class="modal-form" @submit.prevent="saveActa">
-
-                <div class="field">
-                  <label>Fecha de reunión</label>
-                  <input
-                    v-model="actaForm.fecha"
-                    type="date"
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Asistentes</label>
-                  <textarea
-                    v-model="actaForm.asistentes"
-                    rows="2"
-                    placeholder="Personas presentes..."
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label>Temas tratados</label>
-                  <textarea
-                    v-model="actaForm.temas"
-                    rows="3"
-                    placeholder="Temas de la reunión..."
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label>Decisiones tomadas</label>
-                  <textarea
-                    v-model="actaForm.decisiones"
-                    rows="3"
-                    placeholder="Acuerdos y decisiones..."
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="modal-actions">
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click="closeActaForm"
-                  >
-                    Volver
-                  </button>
-
-                  <button type="submit" class="primary-button">
-                    Guardar acta
-                  </button>
-                </div>
-
-              </form>
-            </section>
-          </div>
-
-        </section>
-
-        
-
-        <section v-else-if="page === 'tesoreria'" class="page-content">
-
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">ADMINISTRACIÓN FINANCIERA</p>
-              <h1>Tesorería</h1>
-              <p>Control de ingresos, egresos y movimientos de caja.</p>
-            </div>
-
-            <button
-              type="button"
-              class="primary-button"
-              @click="openCashForm"
-            >
-              + Registrar movimiento
-            </button>
-          </div>
-
-          <div class="stats-grid">
-
-            <article class="stat-card">
-              <div class="stat-icon green-icon">$</div>
-              <div>
-                <p class="stat-label">Ingresos</p>
-                <h2>
-                  {{ money(cashTotals.ingresos ?? cashTotals.income ?? 0) }}
-                </h2>
-                <span class="stat-description">Entradas de dinero</span>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div class="stat-icon orange-icon">−</div>
-              <div>
-                <p class="stat-label">Egresos</p>
-                <h2>
-                  {{ money(cashTotals.egresos ?? cashTotals.expenses ?? 0) }}
-                </h2>
-                <span class="stat-description">Salidas de dinero</span>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div class="stat-icon blue-icon">=</div>
-              <div>
-                <p class="stat-label">Saldo</p>
-                <h2>
-                  {{ money(cashTotals.saldo ?? cashTotals.balance ?? 0) }}
-                </h2>
-                <span class="stat-description">Balance disponible</span>
-              </div>
-            </article>
-
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <h2>Historial de caja</h2>
-                <p class="muted-text">Movimientos financieros registrados.</p>
-              </div>
-            </div>
-
-            <div class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Fecha</th>
-                    <th>Tipo</th>
-                    <th>Concepto</th>
-                    <th>Monto</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr
-                    v-for="item in orderedCash"
-                    :key="item.id"
-                  >
-                    <td>{{ formatDate(item.fecha) }}</td>
-                    <td>
-                      <span
-                        :class="[
-                          'status-badge',
-                          item.tipo === 'Ingreso' ? 'status-completed' : 'status-pending'
-                        ]"
-                      >
-                        {{ item.tipo }}
-                      </span>
-                    </td>
-                    <td>{{ item.concepto }}</td>
-                    <td>{{ money(item.monto) }}</td>
-                  </tr>
-
-                  <tr v-if="!orderedCash.length">
-                    <td colspan="4">
-                      <div class="empty-state">
-                        <span>$</span>
-                        <h3>No hay movimientos de caja</h3>
-                        <p>Los ingresos y egresos aparecerán acá.</p>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          
-
-          <div v-if="showCashForm" class="modal-backdrop">
-            <section class="modal-card">
-
-              <div class="modal-heading">
-                <div>
-                  <p class="eyebrow">TESORERÍA</p>
-                  <h2>Registrar movimiento</h2>
-                </div>
-
-                <button
-                  type="button"
-                  class="modal-close"
-                  @click="closeCashForm"
-                >
-                  ×
-                </button>
-              </div>
-
-              <form class="modal-form" @submit.prevent="saveCash">
-
-                <div class="field">
-                  <label>Tipo de movimiento</label>
-                  <select v-model="cashForm.tipo" required>
-                    <option value="Ingreso">Ingreso</option>
-                    <option value="Egreso">Egreso</option>
-                  </select>
-                </div>
-
-                <div class="field">
-                  <label>Concepto</label>
-                  <input
-                    v-model="cashForm.concepto"
-                    type="text"
-                    placeholder="Descripción del movimiento"
-                    required
-                  />
-                </div>
-
-                <div class="field">
-                  <label>Monto</label>
-                  <input
-                    v-model.number="cashForm.monto"
-                    type="number"
-                    min="0.01"
-                    step="0.01"
-                    required
-                  />
-                </div>
-
-                <div class="modal-actions">
-                  <button
-                    type="button"
-                    class="secondary-button"
-                    @click="closeCashForm"
-                  >
-                    Volver
-                  </button>
-
-                  <button type="submit" class="primary-button">
-                    Guardar movimiento
-                  </button>
-                </div>
-
-              </form>
-            </section>
-          </div>
-
-        </section>
-
-
-        <section v-else-if="page === 'estadisticas'" class="page-content">
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">ANÁLISIS DEL SERVICIO</p>
-              <h1>Estadísticas</h1>
-              <p>Indicadores generales de SERVITEC.</p>
-            </div>
-          </div>
-
-          <div class="stats-grid">
-            <article class="stat-card">
-              <div>
-                <p class="stat-label">Total de pedidos</p>
-                <h2>{{ reportSummary.total }}</h2>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div>
-                <p class="stat-label">Pendientes</p>
-                <h2>{{ reportSummary.pendientes }}</h2>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div>
-                <p class="stat-label">En proceso</p>
-                <h2>{{ reportSummary.enProceso }}</h2>
-              </div>
-            </article>
-
-            <article class="stat-card">
-              <div>
-                <p class="stat-label">Finalizados</p>
-                <h2>{{ reportSummary.terminados }}</h2>
-              </div>
-            </article>
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">DISTRIBUCIÓN</p>
-                <h2>Pedidos por estado</h2>
-              </div>
-            </div>
-
-            <div class="analytics-list">
-              <div v-for="item in requestByStatus" :key="item.label" class="analytics-row">
-                <div class="analytics-label">
-                  <span>{{ item.label }}</span>
-                  <strong>{{ item.value }}</strong>
-                </div>
-
-                <div class="progress-track">
-                  <div
-                    class="progress-fill"
-                    :style="{ width: (reportSummary.total ? item.value / reportSummary.total * 100 : 0) + '%' }"
-                  ></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <p class="eyebrow">NIVEL DE URGENCIA</p>
-                <h2>Pedidos por prioridad</h2>
-              </div>
-            </div>
-
-            <div class="stats-grid">
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">Urgencia alta</p>
-                  <h2>{{ requestByPriority.alta }}</h2>
-                </div>
-              </article>
-
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">Urgencia media</p>
-                  <h2>{{ requestByPriority.media }}</h2>
-                </div>
-              </article>
-
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">Urgencia baja</p>
-                  <h2>{{ requestByPriority.baja }}</h2>
-                </div>
-              </article>
-            </div>
+          <div class="panel"><div class="panel-heading"><div><h2>Actividad reciente</h2><p>Últimos pedidos</p></div><button class="text-button" @click="page='pedidos'">Ver todos →</button></div>
+            <div class="table-wrap"><table><thead><tr><th>Pedido</th><th>Equipo</th><th>Falla</th><th>Estado</th></tr></thead><tbody>
+              <tr v-for="r in availableRequests.slice(0,4)" :key="r.id"><td>#{{r.id}}</td><td>{{r.equipment}}</td><td>{{r.problem}}</td><td><span class="status" :class="r.status==='Pendiente'?'pending':r.status==='En reparación'?'repair':r.status==='Cancelado'?'cancelled':'ready'">{{r.status}}</span></td></tr>
+            </tbody></table></div>
           </div>
         </section>
 
-        <!-- ========================= -->
-        <!-- PÁGINA DE INFORMES -->
-        <!-- ========================= -->
-
-        <section v-else-if="page === 'informes'" class="page-content">
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">DOCUMENTACIÓN Y RESULTADOS</p>
-              <h1>Informes</h1>
-              <p>Resumen de actividad y exportación de pedidos.</p>
-            </div>
-
-            <div class="page-actions">
-              <button type="button" class="secondary-button" @click="printReport">Imprimir</button>
-              <button type="button" class="primary-button" @click="exportRequestsCSV">Descargar CSV</button>
-            </div>
+        <section v-else-if="page==='pedidos'">
+          <div class="page-title"><div><p class="eyebrow">SERVICIO TÉCNICO</p><h1>{{role==='Docente'?'Mis pedidos':'Gestión de pedidos'}}</h1><p>Buscá, revisá y actualizá las solicitudes.</p></div><button v-if="role==='Docente'||role==='Atención y Comunicación'" class="primary" @click="openNewRequest">＋ Nuevo pedido</button></div>
+          <div class="panel">
+            <div class="filters"><input v-model="search" placeholder="Buscar por equipo, código o falla…" aria-label="Buscar pedidos"/><select v-model="filterStatus" aria-label="Filtrar por estado"><option>Todos</option><option>Pendiente</option><option>En reparación</option><option>Listo para retirar</option><option>Entregado</option><option>Cancelado</option></select></div>
+            <div class="table-wrap"><table><thead><tr><th>N.º</th><th>Docente</th><th>Equipo / código</th><th>Falla</th><th>Urgencia</th><th>Fecha</th><th>Estado</th><th>Acciones</th></tr></thead>
+              <tbody><tr v-for="r in filteredRequests" :key="r.id"><td>#{{r.id}}</td><td>{{r.teacher}}</td><td>{{r.equipment}}<small class="subline">{{r.asset}}</small></td><td>{{r.problem}}</td><td>{{r.urgency}}</td><td>{{r.date}}</td><td><span class="status" :class="r.status==='Pendiente'?'pending':r.status==='En reparación'?'repair':r.status==='Cancelado'?'cancelled':'ready'">{{r.status}}</span></td>
+                <td class="actions"><select v-if="(canManageRequests || canEditRepair) && !['Cancelado','Entregado'].includes(r.status)" class="mini" :value="r.status" aria-label="Cambiar estado" @change="changeStatus(r, $event.target.value)"><option v-if="!statusChoices.includes(r.status)" :value="r.status" disabled>{{r.status}}</option><option v-for="st in statusChoices" :key="st" :value="st">{{st}}</option></select><button class="mini" @click="editRequest(r)" v-if="(role==='Docente'||canManageRequests) && !['Cancelado','Entregado'].includes(r.status)">Editar</button><button class="mini" @click="startRepair(r)" v-if="canEditRepair && !['Cancelado','Entregado'].includes(r.status)">Ficha</button><button class="mini danger" @click="cancelRequest(r)" v-if="canManageRequests && !['Cancelado','Entregado'].includes(r.status)">Cancelar</button></td></tr>
+                <tr v-if="filteredRequests.length===0"><td colspan="8" class="empty">No hay pedidos que coincidan con la búsqueda.</td></tr>
+              </tbody></table></div>
           </div>
+        </section>
 
-          <div class="content-card report-print-area">
-            <div class="report-header">
-              <div class="brand-icon">S</div>
-              <div>
-                <h2>Informe general SERVITEC</h2>
-                <p>Resumen de solicitudes de soporte técnico.</p>
+        <section v-else-if="page==='reparaciones'">
+          <div class="page-title"><div><p class="eyebrow">ÁREA TÉCNICA</p><h1>Fichas de reparación</h1><p>Seleccioná un pedido para documentar el trabajo.</p></div></div>
+          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Pedido</th><th>Equipo</th><th>Falla</th><th>Estado</th><th></th></tr></thead><tbody>
+            <tr v-for="r in repairableRequests" :key="r.id"><td>#{{r.id}}</td><td>{{r.equipment}} · {{r.asset}}</td><td>{{r.problem}}</td><td>{{r.status}}</td><td><button v-if="canEditRepair" class="mini" @click="startRepair(r)">Completar ficha</button></td></tr>
+          </tbody></table></div>
+            <form v-if="editingId && canEditRepair" class="form-grid repair-editor" @submit.prevent="saveRepair(requests.find(r=>r.id===editingId))">
+              <h2 class="full">Ficha del pedido #{{editingId}}</h2><label>Diagnóstico<textarea v-model="repairForm.diagnosis" required placeholder="Describí la causa de la falla"></textarea></label><label>Trabajo realizado<textarea v-model="repairForm.work" required placeholder="Detallá las tareas realizadas"></textarea></label><label>Repuestos utilizados<input v-model="repairForm.parts" placeholder="Nombre y cantidad, o ninguno"/></label><label>Estado<select v-model="repairForm.status"><option>Pendiente</option><option>En reparación</option><option>Listo para retirar</option><option>Entregado</option></select></label><div class="full"><button class="primary">Guardar ficha</button></div>
+            </form>
+          </div>
+        </section>
+
+        <section v-else-if="page==='repuestos'">
+          <div class="page-title"><div><p class="eyebrow">RECURSOS</p><h1>Control de repuestos</h1><p>Inventario de repuestos, con cantidades y movimientos.</p></div><div v-if="canRegistro"><button class="secondary" @click="showMoveForm=!showMoveForm">⇄ Registrar entrada o salida</button> <button class="primary" @click="showPartForm=!showPartForm">＋ Agregar repuesto</button></div></div>
+          <form v-if="showMoveForm && canRegistro" class="panel form-grid" @submit.prevent="saveMovement"><h2 class="full">Movimiento de repuesto</h2>
+            <label>Repuesto<select v-model="moveForm.partId" required><option value="" disabled>Elegí un repuesto</option><option v-for="p in parts" :key="p.id" :value="p.id">{{p.name}} (hay {{p.quantity}})</option></select></label>
+            <label>Tipo<select v-model="moveForm.type"><option v-for="t in moveTypes" :key="t">{{t}}</option></select></label>
+            <label>Cantidad<input v-model.number="moveForm.quantity" type="number" min="1" step="1" required/></label>
+            <label>Observaciones<input v-model="moveForm.note" maxlength="120" placeholder="Ej.: retiro para el pedido #1002"/></label>
+            <div class="full"><button class="primary" type="submit">Guardar movimiento</button></div>
+          </form>
+          <form v-if="showPartForm" class="panel form-grid" @submit.prevent="savePart"><label>Nombre del repuesto<input v-model="partForm.name" required maxlength="80"/></label><label>Cantidad disponible<input v-model.number="partForm.quantity" type="number" min="0" step="1" required/></label><div class="full"><button class="primary">Guardar repuesto</button></div></form>
+          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Repuesto</th><th>Cantidad</th><th>Estado</th></tr></thead><tbody><tr v-for="p in parts" :key="p.id"><td>{{p.name}}</td><td>{{p.quantity}}</td><td><span class="status ready">{{p.movement}}</span></td></tr></tbody></table></div></div>
+          <div class="panel" v-if="movements.length"><h2>Últimos movimientos</h2><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Repuesto</th><th>Tipo</th><th>Cantidad</th><th>Observaciones</th><th>Responsable</th></tr></thead><tbody>
+            <tr v-for="m in movements.slice(0,10)" :key="m.id"><td>{{m.date}}</td><td>{{m.partName}}</td><td>{{m.type}}</td><td>{{m.quantity}}</td><td>{{m.note}}</td><td>{{nameOf(m.by)}}</td></tr>
+          </tbody></table></div></div>
+        </section>
+
+        <section v-else-if="page==='actas'">
+          <div class="page-title"><div><p class="eyebrow">ORGANIZACIÓN</p><h1>Actas de reuniones</h1><p>Registro de temas, participantes y decisiones (datos de prueba).</p></div></div>
+          <form v-if="canRegistro" class="panel form-grid" @submit.prevent="saveActa"><h2 class="full">Nueva acta</h2><label>Fecha<input v-model="actaForm.date" type="date" required/></label><label>Presentes (usar códigos ficticios)<input v-model="actaForm.attendees" placeholder="Ej.: Integrante A, Integrante B"/></label><label class="full">Temas tratados<textarea v-model="actaForm.topics" required></textarea></label><label class="full">Decisiones<textarea v-model="actaForm.decisions"></textarea></label><div class="full"><button class="primary">Guardar acta</button></div></form>
+          <div class="panel" v-for="a in actas" :key="a.id"><strong>Acta · {{a.date}}</strong><p>{{a.topics}}</p><p>{{a.decisions}}</p><small>{{ cloud ? 'Registrada por ' + nameOf(a.by) : 'Registro de demostración guardado en este navegador.' }}</small></div>
+        </section>
+
+        <section v-else-if="page==='tablero' && canSeeStats">
+          <div class="page-title"><div><p class="eyebrow">SEGUIMIENTO</p><h1>Tablero de control</h1><p>Lo consulta el equipo de la precooperativa para decidir qué pedido atender primero y ver cómo avanza el trabajo.</p></div><button class="primary" @click="refreshData" :disabled="loadState==='loading'">↻ Actualizar</button></div>
+          <div class="update-line"><span>Última actualización: <strong>{{ lastUpdate || 'sin datos' }}</strong>. Se actualiza al entrar a esta pantalla y con el botón Actualizar.</span></div>
+          <div class="panel no-print"><div class="period-row"><label>Período (mes)<select v-model="dashMonth"><option>Todos</option><option v-for="m in monthOptions" :key="m">{{ m }}</option></select></label><span class="form-hint">El filtro cambia los indicadores y los dos gráficos.</span></div></div>
+          <div v-if="loadState==='loading'" class="state-box">Cargando datos…</div>
+          <template v-else>
+            <div v-if="loadState==='error'" class="state-box error">Hubo un problema al leer algunos datos guardados. Se muestran valores de ejemplo para esos datos.</div>
+            <div v-if="dashRequests.length===0" class="state-box">No hay pedidos en el período elegido. Probá con otro mes o elegí Todos.</div>
+            <template v-else>
+              <div class="kpi-grid">
+                <div class="kpi-card" v-for="k in dash.kpis" :key="k.key">
+                  <h3>{{ k.name }}</h3>
+                  <p v-if="k.display!==null" class="kpi-value">{{ k.display }}</p>
+                  <p v-else class="kpi-value na">No se puede calcular</p>
+                  <p class="kpi-meta">{{ k.meta }} · Período: {{ dashPeriod }}</p>
+                  <p class="kpi-detail">{{ k.display!==null ? k.detail : k.reason }}</p>
+                  <span class="kpi-tag" :class="k.ok===null?'na':k.ok?'ok':'bad'">{{ k.ok===null ? 'Sin resultado' : k.ok ? 'Meta cumplida' : 'Meta no alcanzada' }}</span>
+                </div>
               </div>
-            </div>
-
-            <div class="report-date">
-              Fecha de emisión: {{ formatDate(new Date()) }}
-            </div>
-
-            <div class="stats-grid">
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">Solicitudes totales</p>
-                  <h2>{{ reportSummary.total }}</h2>
-                </div>
-              </article>
-
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">Pendientes</p>
-                  <h2>{{ reportSummary.pendientes }}</h2>
-                </div>
-              </article>
-
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">En reparación</p>
-                  <h2>{{ reportSummary.enProceso }}</h2>
-                </div>
-              </article>
-
-              <article class="stat-card">
-                <div>
-                  <p class="stat-label">Finalizadas</p>
-                  <h2>{{ reportSummary.terminados }}</h2>
-                </div>
-              </article>
-            </div>
-
-            <h3>Detalle de solicitudes</h3>
-
-            <div class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Fecha</th>
-                    <th>Docente</th>
-                    <th>Equipo</th>
-                    <th>Estado</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr v-for="item in requests" :key="item.id">
-                    <td>{{ formatDate(item.fecha) }}</td>
-                    <td>{{ item.docente }}</td>
-                    <td>{{ item.equipo }}</td>
-                    <td>{{ item.estado }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        
-
-        <section v-else-if="page === 'usuarios' && isAdmin" class="page-content">
-          <div class="page-title">
-            <div>
-              <p class="eyebrow">ADMINISTRACIÓN</p>
-              <h1>Usuarios y roles</h1>
-              <p>Administrá los permisos de acceso de los usuarios registrados.</p>
-            </div>
-
-            <button type="button" class="secondary-button" @click="loadProfiles">
-              ↻ Actualizar
-            </button>
-          </div>
-
-          <div class="content-card">
-            <div class="section-heading">
-              <div>
-                <h2>Usuarios registrados</h2>
-                <p class="muted-text">Los nuevos usuarios comienzan con el rol Docente.</p>
+              <div class="chart-grid">
+                <BarChart title="Pedidos por estado" subtitle="Cantidad de pedidos según su estado actual" :items="dash.byStatus" :total="dash.total" :period="dashPeriod" />
+                <BarChart title="Pedidos por urgencia" subtitle="Pedidos sin cancelar según su urgencia" :items="dash.byUrgency" :total="dash.activeTotal" :period="dashPeriod" />
               </div>
+            </template>
+          </template>
+        </section>
 
-              <span class="status-badge status-completed">
-                {{ profiles.length }} usuarios
-              </span>
-            </div>
+        <section v-else-if="page==='informe' && canSeeStats">
+          <div class="page-title no-print"><div><p class="eyebrow">SEGUIMIENTO</p><h1>Informe de seguimiento</h1><p>Explica qué pasó en un período. Podés imprimirlo o guardarlo como PDF desde el navegador.</p></div><div><button class="secondary" @click="refreshData">↻ Actualizar</button> <button class="primary" @click="printReport">Imprimir / Guardar PDF</button></div></div>
+          <div class="panel no-print"><div class="period-row"><label>Desde<input type="date" v-model="reportFrom"/></label><label>Hasta<input type="date" v-model="reportTo"/></label></div></div>
+          <div v-if="loadState==='loading'" class="state-box">Cargando datos…</div>
+          <article v-else class="panel report-sheet">
+            <h2>Informe de seguimiento de pedidos · SERVITEC</h2>
+            <div v-if="loadState==='error'" class="state-box error">Hubo un problema al leer algunos datos guardados. Se muestran valores de ejemplo para esos datos.</div>
+            <dl class="info-list">
+              <dt>Período</dt><dd>{{ reportPeriod }}</dd>
+              <dt>Propósito</dt><dd>Revisar cómo avanzaron los pedidos de soporte técnico y decidir mejoras.</dd>
+              <dt>Destinatarios</dt><dd>Equipo de la precooperativa y docente de la materia.</dd>
+              <dt>Frecuencia</dt><dd>Mensual.</dd>
+              <dt>Quién puede consultarlo</dt><dd>Las vistas Atención y Comunicación, Técnico y Registro y Logística. Esta restricción es solo de la interfaz de prueba y no es seguridad real.</dd>
+              <dt>Objetivo</dt><dd>Atender los pedidos en orden de urgencia y terminar la mayoría de los que se reciben en el mes.</dd>
+              <dt>Fuente de datos</dt><dd>Pedidos guardados en este navegador (datos ficticios de prueba).</dd>
+              <dt>Última actualización</dt><dd>{{ lastUpdate || 'sin datos' }}</dd>
+            </dl>
+            <div v-if="reportRequests.length===0" class="state-box">No hay pedidos en el período elegido.</div>
+            <template v-else>
+              <h3>Indicadores</h3>
+              <div class="table-wrap"><table><thead><tr><th>Indicador</th><th>Resultado</th><th>Meta</th><th>Estado</th></tr></thead><tbody>
+                <tr v-for="k in report.kpis" :key="k.key"><td>{{ k.name }}</td><td>{{ k.display!==null ? k.display : 'No se puede calcular: ' + k.reason }}</td><td>{{ k.meta }}</td><td>{{ k.ok===null ? 'Sin resultado' : k.ok ? 'Meta cumplida' : 'Meta no alcanzada' }}</td></tr>
+              </tbody></table></div>
+              <h3>Pedidos del período</h3>
+              <div class="table-wrap"><table><thead><tr><th>N.º</th><th>Equipo / código</th><th>Urgencia</th><th>Fecha</th><th>Estado</th></tr></thead><tbody>
+                <tr v-for="r in reportRequests" :key="r.id"><td>#{{ r.id }}</td><td>{{ r.equipment }} · {{ r.asset }}</td><td>{{ r.urgency }}</td><td>{{ r.date }}</td><td><span class="status" :class="statusClass(r.status)">{{ r.status }}</span></td></tr>
+              </tbody></table></div>
+              <h3>Gráfico</h3>
+              <BarChart title="Pedidos por estado" subtitle="Cantidad de pedidos según su estado actual" :items="report.byStatus" :total="report.total" :period="reportPeriod" />
+            </template>
+            <h3>Interpretación y acciones de mejora</h3>
+            <textarea class="report-note no-print" v-model="reportNote" aria-label="Interpretación del informe"></textarea>
+            <p class="print-only">{{ reportNote }}</p>
+          </article>
+        </section>
 
-            <div class="table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Nombre</th>
-                    <th>Correo electrónico</th>
-                    <th>Rol actual</th>
-                    <th>Cambiar rol</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <tr v-for="profile in profiles" :key="profile.id">
-                    <td>{{ profile.nombre || 'Sin nombre' }}</td>
-                    <td>{{ profile.email || '—' }}</td>
-                    <td>
-                      <span class="status-badge status-info">
-                        {{ roleLabels[profile.rol] || profile.rol }}
-                      </span>
-                    </td>
-                    <td>
-                      <select
-                        :value="profile.rol"
-                        @change="changeRole(profile, $event.target.value)"
-                        class="role-select"
-                        :disabled="profile.id === session?.user?.id"
-                      >
-                        <option v-for="(label, key) in roleLabels" :key="key" :value="key">
-                          {{ label }}
-                        </option>
-                      </select>
-                    </td>
-                  </tr>
-
-                  <tr v-if="!profiles.length">
-                    <td colspan="4">
-                      <div class="empty-state">
-                        <span>♙</span>
-                        <h3>No hay usuarios para mostrar</h3>
-                        <p>Actualizá la lista para volver a consultar.</p>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+        <section v-else-if="page==='admin' && role==='Administrador'">
+          <div class="page-title"><div><p class="eyebrow">ADMINISTRACIÓN</p><h1>Usuarios y roles</h1><p>Solo el administrador ve esta pantalla. Los usuarios nuevos entran como Docente y acá se les cambia el rol.</p></div><button class="secondary" @click="loadProfiles">↻ Actualizar</button></div>
+          <div class="panel">
+            <p v-if="adminMsg">{{ adminMsg }}</p>
+            <div v-else class="table-wrap"><table><thead><tr><th>Nombre</th><th>Alta</th><th>Pidió</th><th>Rol</th><th></th></tr></thead><tbody>
+              <tr v-for="p in profiles" :key="p.id"><td>{{ p.nombre }}<span v-if="session && p.id===session.user.id"> (vos)</span></td><td>{{ String(p.created_at).slice(0,10) }}</td><td>{{ p.rol_solicitado ? roleLabels[p.rol_solicitado] : '—' }}</td>
+                <td><select :value="p.rol" :disabled="session && p.id===session.user.id" @change="changeRole(p, $event.target.value)">
+                  <option v-for="(label, key) in roleLabels" :key="key" :value="key">{{ label }}</option></select></td>
+                <td><button v-if="p.rol_solicitado && p.rol_solicitado!==p.rol && !(session && p.id===session.user.id)" class="mini" @click="approveRole(p)">Aprobar</button></td></tr>
+            </tbody></table></div>
           </div>
         </section>
 
-        
-
-        <section v-else class="page-content">
-          <div class="content-card empty-state">
-            <span>🔒</span>
-            <h2>Sección no disponible</h2>
-            <p>No tenés permisos para acceder a esta sección.</p>
-
-            <button type="button" class="primary-button" @click="goTo('inicio')">
-              Volver al inicio
-            </button>
+        <section v-else-if="page==='caja' && canTreasury">
+          <div class="page-title"><div><p class="eyebrow">TESORERÍA</p><h1>Caja de la precooperativa</h1><p>Ingresos y egresos de dinero. Los movimientos no se borran: quedan como historial.</p></div></div>
+          <div class="kpi-grid">
+            <div class="kpi-card"><h3>Ingresos</h3><p class="kpi-value">{{ money(cashTotals.income) }}</p></div>
+            <div class="kpi-card"><h3>Egresos</h3><p class="kpi-value">{{ money(cashTotals.expense) }}</p></div>
           </div>
+          <div class="kpi-card"><h3>Saldo disponible</h3><p class="kpi-value">{{ money(cashTotals.balance) }}</p><p class="kpi-meta">Saldo = ingresos − egresos</p></div>
+          <form class="panel form-grid" @submit.prevent="saveCash"><h2 class="full">Nuevo movimiento</h2>
+            <label>Fecha<input v-model="cashForm.date" type="date" /></label>
+            <label>Tipo<select v-model="cashForm.type"><option>Ingreso</option><option>Egreso</option></select></label>
+            <label>Concepto<input v-model="cashForm.concept" maxlength="120" placeholder="Ej: compra de repuestos" /></label>
+            <label>Monto (pesos)<input v-model="cashForm.amount" type="number" min="0" step="0.01" /></label>
+            <button class="primary full" type="submit">Guardar movimiento</button>
+          </form>
+          <div class="panel"><div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Monto</th><th>Responsable</th></tr></thead><tbody>
+            <tr v-for="c in cash" :key="c.id"><td>{{ c.date }}</td><td>{{ c.type }}</td><td>{{ c.concept }}</td><td>{{ money(c.amount) }}</td><td>{{ nameOf(c.by) }}</td></tr>
+            <tr v-if="cash.length===0"><td colspan="5">Todavía no hay movimientos.</td></tr>
+          </tbody></table></div></div>
         </section>
 
+        <footer>© SERVITEC · Precooperativa escolar · Versión final de demostración</footer>
       </main>
+    </div>
+
+    <div v-if="showRequestForm" class="modal-backdrop" @click.self="showRequestForm=false">
+      <form class="modal form-grid" @submit.prevent="submitRequest"><div class="modal-head full"><div><p class="eyebrow">SOLICITUD</p><h2>{{editingId?'Modificar pedido':'Solicitar reparación'}}</h2></div><button type="button" class="close" @click="showRequestForm=false">×</button></div>
+        <label>Docente / código de prueba<input v-model="form.teacher" :readonly="role==='Docente'" required maxlength="100" placeholder="Ej.: Docente de prueba C"/></label>
+        <label>Tipo de equipo<select v-model="form.equipment"><option>Netbook</option><option>Notebook</option><option>PC de escritorio</option><option>Proyector</option><option>Otro</option></select></label>
+        <label>Código del equipo<input v-model="form.asset" required maxlength="40" placeholder="Ej.: NET-004"/></label>
+        <label>Urgencia<select v-model="form.urgency"><option>Alta</option><option>Media</option><option>Baja</option></select></label>
+        <label class="full">Descripción de la falla<textarea v-model="form.problem" required maxlength="500" placeholder="Explicá qué problema tiene el equipo"></textarea></label>
+        <p class="full form-hint">No ingreses información personal real. Esta versión usa datos de prueba.</p><div class="full modal-actions"><button type="button" class="secondary" @click="showRequestForm=false">Volver</button><button class="primary">{{editingId?'Guardar cambios':'Registrar pedido'}}</button></div>
+      </form>
     </div>
   </div>
 </template>
